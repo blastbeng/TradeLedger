@@ -25,8 +25,8 @@ three asset classes:
 **Currency: EUR. Timezone: Europe/Rome. Broker reality modelled: Intesa Sanpaolo Investo**
 (the fee model, Tobin tax, BTP fee rules, and tick sizes in the code mirror that retail bank).
 
-The intelligence is delegated to an **external LLM** (Ollama, any OpenAI-compatible
-endpoint, or g4f free providers). The LLM is not a gimmick bolted onto a classic bot:
+The intelligence is delegated to an **external LLM** (Ollama or any OpenAI-compatible
+endpoint). The LLM is not a gimmick bolted onto a classic bot:
 **the LLM is the decision-maker** — it selects which symbols to track, proposes trading
 strategies with explicit risk parameters, proposes backtest variants, reviews backtest
 results, decides to pause or resume the whole bot, and even tunes operational parameters.
@@ -177,7 +177,7 @@ groups, in the order they appear:
   caps, OHLCV retention days (years, for long timeframes), quote staleness thresholds
   scaled by timeframe, news fetch intervals (fast refresh for tracked symbols),
   news-driven and RSS-based symbol discovery.
-- **LLM** — provider selection (`ollama` / `openai` / `g4f`), **per-role models**:
+- **LLM** — provider selection (`ollama` / `openai`), **per-role models**:
   *mind* (deep reasoning: selection, strategy generation), *actuator* (fast
   time-critical reviews), *weak* (summarization), *sentiment* (dedicated news-scoring
   model), and an *Always-Online locally-hosted* last-resort model — each with its own
@@ -189,7 +189,7 @@ groups, in the order they appear:
   while any fallback provider is still configured, the process refuses to boot (a stale
   or half-migrated `.env` can never silently route decisions to unreviewed models).
   Provider selection is validated per-provider here too (Ollama needs a model, OpenAI
-  needs a key + model, g4f self-manages). Also: provider prompt
+  needs a key + model; the deprecated g4f provider is rejected at startup). Also: provider prompt
   caching flags + `cache_control`-capable provider list, snapshot-hash semantic
   decision cache, `LLM_CACHE_VERSION`, LLM circuit-breaker threshold, response cache
   TTLs, per-role timeouts, and the **`llmtrim` egress-proxy** settings
@@ -209,7 +209,7 @@ never change at runtime — `DATABASE_BACKEND`/`DATABASE_PATH`,
 `REDIS_HOST`/`REDIS_PORT`/`REDIS_DB`/`REDIS_TLS`, `WEB_HOST`/`WEB_PORT`, and the
 executor worker counts — regenerates `LLM_CACHE_VERSION` (a UUID) whenever any
 LLM/provider/fee/prompt-affecting field changes (auto-detected by the `LLM_`/`OLLAMA_`/
-`OPENAI_`/`G4F_` prefixes plus an explicit fee/prompt field set), which invalidates
+`OPENAI_` prefixes plus an explicit fee/prompt field set), which invalidates
 every semantic LLM cache — note that **temperature-only changes deliberately do not
 invalidate the cache** (same prompt, same key) — flags a paper-balance change
 (`PAPER_BALANCE_CHANGED`, triggering a soft paper-state restart), fires all registered
@@ -665,9 +665,9 @@ settings so tuning needs no restart. Highlights:
 
 ## 7. LLM Layer
 
-### 7.1 Provider abstraction — `llm/llm_client.py` + `llm/g4f_client.py`
+### 7.1 Provider abstraction — `llm/llm_client.py`
 
-`LLMProvider` abstract base with three implementations, all returning
+`LLMProvider` abstract base with two implementations, all returning
 `{content, usage}` dicts:
 
 - `OllamaProvider` — local/self-hosted models via Ollama's `/api/chat`; token
@@ -676,9 +676,6 @@ settings so tuning needs no restart. Highlights:
 - `OpenAIProvider` — any OpenAI-compatible endpoint (OpenAI, DeepSeek, local
   servers, …); adds `cache_control: ephemeral` markers on the system message and
   first user message when prompt caching is enabled for that provider.
-- `G4FProvider` — **gpt4free**: free upstream providers, routed through the
-  llmtrim proxy when configured and otherwise through the rotating proxy pool;
-  token usage is estimated.
 
 All providers always send `reasoning_effort` ("low" when thinking is disabled,
 the computed value when enabled) and honor `max_tokens` (Ollama `num_predict`).
@@ -692,30 +689,13 @@ body, every attempt recorded in health metrics. When `LLM_PROXY_URL` is set, all
 LLM traffic — health checks included — routes through the **llmtrim MITM proxy**
 (payload compression in transit, `LLM_PROXY_CA_BUNDLE` root CA).
 
-`G4FProvider` deliberately does **not** share that helper: g4f is driven through
-its own async client (`ClientFactory.create_async_client`) rather than raw
-httpx, so it re-implements the same retry / backoff / health-metrics contract
-independently, and proxies via `LLM_PROXY_URL` when configured, otherwise
-through the rotating proxy pool. A request issued while an event loop is
-already running is executed on a thread pool, and g4f token usage is always
-estimated.
-
-The g4f model roster is **discovered at runtime** from g4f's model map (cached
-1 h; audio/image/video models plus the generic `default`/`custom`/`video`/`auto`
-entries excluded, vision models intentionally kept; a hard-coded roster is used
-when discovery itself fails) and tier-categorized by keyword heuristics into
-mind/actuator/weak in this precedence: **explicit overrides first** (`o4-mini`
-→ mind, `haiku-4-5` → weak), then `mini`/`haiku`/`flash` → actuator, then the
-weak, mind and actuator keyword lists in that order, then model-size regexes
-with word boundaries (1–14 b weak, 20–104 b actuator, 120–675 b mind); unknown
-models default to actuator.
+The deprecated g4f provider was removed because gpt4free is no longer
+available; startup validation rejects `g4f` with a migration hint.
 
 `get_llm_response[_async]` is the backward-compatible text entry point
 (5-minute TTL; an empty response is an error, not a silent success);
 `check_llm_health()` probes the mind/actuator/weak/aol roles via `/models` /
-`/api/tags` with a 10 s timeout for the dashboard — g4f roles are reported as
-connected with model `dynamic` **without probing**, because their roster is
-discovered on demand.
+`/api/tags` with a 10 s timeout for the dashboard.
 
 ### 7.2 Execution & caching core — `llm/cache.py` (~1 870 lines)
 
@@ -740,7 +720,7 @@ The pipeline, in order:
    one candidate key per configured `(provider, model)`, mirroring the
    open-market store key (same provider/model/temperature rounding), so
    decisions cached during market hours stay reusable after the close for
-   ollama/openai/g4f alike, without any provider call.
+   ollama/openai alike, without any provider call.
    `force_primary_model` bypasses only the fallback-model downgrade, never this
    gate, and open positions do not bypass it.
 2. **Role resolution.** `model_type` (mind / actuator / weak / sentiment)
@@ -1337,7 +1317,7 @@ count — also the autocomplete source), `/manual-trades` (the journal of trades
 human logged by hand), `/config` (effective trading mode, base currency, max
 symbols, web port, and the **resolved provider/model for each LLM role** —
 `_resolve_llm_role_settings` resolves per-role overrides, falling back to the
-global provider and, for `g4f`, to the live `_get_g4f_models` list),
+global provider),
 `/ohlcv/{symbol}` (sanitized candles, limit clamped to ≤ 1 000 — non-finite floats
 become `null` for JSON compliance), `/ticker/{symbol}` and `/tickers?symbols=…`
 (both degrade to `null` fields rather than 500 when quotes fail), `/llm-metrics`,
@@ -1486,9 +1466,9 @@ engine's notifier in `main.py`, so every engine notification flows through it).
 5. **Provenance line**: notifications carry the model that produced the decision,
    rendered with a role emoji (🧠 mind, 🤖 actuator, ⚡ weak, 📰 sentiment). When the
    caller supplies provider/model it is used verbatim; when it does not, the bot
-   resolves that role's configured provider itself (ollama model, the live g4f model
-   list, the openai model) and joins the names with `", "` — the operator sees *which
-   brain* spoke even when the caller forgot to say.
+   resolves that role's configured provider itself (the ollama or openai model) and
+   joins the names with `", "` — the operator sees *which brain* spoke even when the
+   caller forgot to say.
 6. **Dashboard mirror**: every sent message is also `lpush`'d to `web:messages`
    (trimmed to 100) *before* the Telegram send, so the dashboard shows the same
    stream even if Telegram is unreachable.
@@ -1578,7 +1558,7 @@ task lists are **rolling 100-sample windows** (oldest popped), so the averages r
 
 | Recorder | Writers |
 |---|---|
-| `record_llm_call` | `llm/llm_client.py`, `llm/g4f_client.py`, and `post_decision_manager.py` — the latter records the synthetic `"provenance_gate"` model on every decision the provenance gate blocks (§8.5) |
+| `record_llm_call` | `llm/llm_client.py` and `post_decision_manager.py` — the latter records the synthetic `"provenance_gate"` model on every decision the provenance gate blocks (§8.5) |
 | `record_data_source` | `exchanges/market_data.py` (`yfinance`, `borsa_italiana`, driven by their circuit breakers) and `exchanges/borsa_italiana_utils.py` |
 | `record_loop_latency` | `background_task_manager.py` (symbol re-evaluation) |
 | `record_task_time` | `task_supervisor.py` |
@@ -1696,7 +1676,7 @@ pattern in the codebase.
    (`DATABASE_BACKEND`, `DATABASE_PATH`, `REDIS_HOST/PORT/DB/TLS`, `WEB_HOST`, `WEB_PORT`,
    the three executor worker counts). Connection topology genuinely needs a restart;
    pretending otherwise would leave the process holding a pool built from the old host.
-3. LLM fields are detected **by prefix** (`LLM_`, `OLLAMA_`, `OPENAI_`, `G4F_`) minus the
+3. LLM fields are detected **by prefix** (`LLM_`, `OLLAMA_`, `OPENAI_`) minus the
    four temperature fields. Temperature is deliberately excluded from cache invalidation:
    it changes the *call*, not the *prompt*, so a temperature tweak must not invalidate
    every cached response.
