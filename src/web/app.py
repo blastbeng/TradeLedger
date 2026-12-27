@@ -204,8 +204,8 @@ http_router = APIRouter(prefix="/api/v1", dependencies=[Depends(verify_auth)])
 @public_router.post("/login")
 async def login(request: Request, response: Response, credentials: dict = Body(...)):
     """Authenticate the user and set a session cookie."""
-    username = credentials.get("username", "")
-    password = credentials.get("password", "")
+    username = str(credentials.get("username", "") or "").strip()
+    password = str(credentials.get("password", "") or "").strip()
     if not (settings.WEB_USERNAME and settings.WEB_PASSWORD and
             secrets.compare_digest(username, settings.WEB_USERNAME) and
             secrets.compare_digest(password, settings.WEB_PASSWORD)):

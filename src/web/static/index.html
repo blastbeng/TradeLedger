@@ -382,9 +382,11 @@
     <div id="login-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:2000; justify-content:center; align-items:center;">
         <div style="background:var(--card-bg); border:1px solid var(--border); border-radius:var(--radius); padding:24px; width:90%; max-width:400px; text-align:center;">
             <h2 style="margin-bottom:16px; color:var(--accent);">Login</h2>
-            <input type="text" id="login-username" placeholder="Username" style="width:100%; padding:10px; margin-bottom:12px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; box-sizing:border-box;">
-            <input type="password" id="login-password" placeholder="Password" style="width:100%; padding:10px; margin-bottom:16px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; box-sizing:border-box;">
-            <button id="btn-login" style="width:100%; padding:10px; background:var(--accent); color:#fff; border:none; border-radius:6px; cursor:pointer; font-size:1rem;">Login</button>
+            <form id="login-form" autocomplete="off" style="margin:0;">
+                <input type="text" id="login-username" name="login-username" placeholder="Username" autocomplete="off" autocapitalize="none" spellcheck="false" style="width:100%; padding:10px; margin-bottom:12px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; box-sizing:border-box;">
+                <input type="password" id="login-password" name="login-password" placeholder="Password" autocomplete="new-password" style="width:100%; padding:10px; margin-bottom:16px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; box-sizing:border-box;">
+                <button id="btn-login" type="submit" style="width:100%; padding:10px; background:var(--accent); color:#fff; border:none; border-radius:6px; cursor:pointer; font-size:1rem;">Login</button>
+            </form>
             <div id="login-error" style="color:var(--red); margin-top:12px; font-size:0.9rem;"></div>
         </div>
     </div>
@@ -852,27 +854,42 @@
             return response;
         };
 
-        document.getElementById('btn-login').addEventListener('click', async () => {
-            const username = document.getElementById('login-username').value;
-            const password = document.getElementById('login-password').value;
+        document.getElementById('login-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const usernameInput = document.getElementById('login-username');
+            const passwordInput = document.getElementById('login-password');
+            const username = usernameInput.value.trim();
+            const password = passwordInput.value.trim();
             const errorDiv = document.getElementById('login-error');
             errorDiv.textContent = '';
 
-            const resp = await originalFetch('/api/v1/login', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ username, password })
-            });
+            try {
+                const resp = await originalFetch('/api/v1/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
 
-            if (resp.ok) {
-                const data = await resp.json();
-                if (data.csrf_token) {
-                    localStorage.setItem('csrf_token', data.csrf_token);
+                if (resp.ok) {
+                    const data = await resp.json();
+                    if (data.csrf_token) {
+                        localStorage.setItem('csrf_token', data.csrf_token);
+                    }
+                    hideLoginOverlay();
+                    location.reload(); // Reload to fetch all data with the new cookie
+                } else {
+                    let detail = 'Invalid credentials';
+                    try {
+                        const data = await resp.json();
+                        if (data && data.detail) detail = data.detail;
+                    } catch (_) { /* ignore non-JSON error bodies */ }
+                    if (resp.status === 429) detail = 'Too many requests - wait a minute and retry';
+                    errorDiv.textContent = detail;
+                    passwordInput.value = '';
+                    passwordInput.focus();
                 }
-                hideLoginOverlay();
-                location.reload(); // Reload to fetch all data with the new cookie
-            } else {
-                errorDiv.textContent = 'Invalid credentials';
+            } catch (e) {
+                errorDiv.textContent = 'Connection error - retry';
             }
         });
 

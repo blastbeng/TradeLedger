@@ -167,3 +167,12 @@ def test_login_cookie_and_csrf_flow(client, fake_redis, configure_auth):
 
     # Logout invalidated the session token.
     assert client.get("/api/v1/config").status_code == 401
+
+
+def test_login_trims_surrounding_whitespace(client, fake_redis, configure_auth):
+    configure_auth("admin", "secret", False)
+
+    login = client.post("/api/v1/login", json={"username": " admin ", "password": " secret "})
+
+    assert login.status_code == 200
+    assert client.get("/api/v1/config").status_code == 200
