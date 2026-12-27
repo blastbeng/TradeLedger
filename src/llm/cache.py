@@ -84,22 +84,7 @@ def _get_max_input_tokens(provider: str, model_type: str, is_fallback: bool) -> 
                 return settings.OPENAI_SENTIMENT_MAX_INPUT_TOKENS
             else:
                 return settings.OPENAI_ACTUATOR_MAX_INPUT_TOKENS
-    elif provider == "g4f":
-        if is_fallback:
-            if model_type == "mind":
-                return settings.G4F_MIND_FALLBACK_MAX_INPUT_TOKENS
-            elif model_type == "weak":
-                return settings.G4F_WEAK_FALLBACK_MAX_INPUT_TOKENS
-            else:
-                return settings.G4F_ACTUATOR_FALLBACK_MAX_INPUT_TOKENS
-        else:
-            if model_type == "mind":
-                return settings.G4F_MIND_MAX_INPUT_TOKENS
-            elif model_type == "weak":
-                return settings.G4F_WEAK_MAX_INPUT_TOKENS
-            else:
-                return settings.G4F_ACTUATOR_MAX_INPUT_TOKENS
-    else:  # ollama
+    elif provider == "ollama":
         if is_fallback:
             if model_type == "mind":
                 return settings.OLLAMA_MIND_FALLBACK_MAX_INPUT_TOKENS
@@ -118,6 +103,7 @@ def _get_max_input_tokens(provider: str, model_type: str, is_fallback: bool) -> 
                 return settings.OLLAMA_SENTIMENT_MAX_INPUT_TOKENS
             else:
                 return settings.OLLAMA_ACTUATOR_MAX_INPUT_TOKENS
+    raise ValueError(f"Unsupported LLM provider: {provider}")
 
 def _get_weak_model_config() -> tuple:
     """Return (provider, model, base_url, api_key) for the weak model."""
@@ -126,15 +112,12 @@ def _get_weak_model_config() -> tuple:
         models = settings.OPENAI_WEAK_MODEL or settings.OPENAI_MODEL
         base_url = settings.OPENAI_WEAK_BASE_URL or settings.OPENAI_BASE_URL
         api_key = settings.OPENAI_WEAK_API_KEY or settings.OPENAI_API_KEY
-    elif provider == "g4f":
-        from src.llm.g4f_client import _get_g4f_models
-        models = _get_g4f_models("weak")
-        base_url = None
-        api_key = None
-    else:  # ollama
+    elif provider == "ollama":
         models = settings.OLLAMA_WEAK_MODEL or settings.OLLAMA_MODEL
         base_url = settings.OLLAMA_WEAK_BASE_URL or settings.OLLAMA_BASE_URL
         api_key = settings.OLLAMA_WEAK_API_KEY or settings.OLLAMA_API_KEY
+    else:
+        raise ValueError(f"Unsupported LLM provider: {provider}")
     model = models[0] if models else None
     return (provider, model, base_url, api_key)
 
@@ -250,20 +233,6 @@ def _split_and_merge_prompt(
             if weak_provider == "openai":
                 from src.llm.llm_client import _get_openai_response
                 result = _get_openai_response(
-                    prompt=summary_prompt,
-                    system_prompt="You are an expert summarizer for a stock trading bot.",
-                    model=weak_model,
-                    base_url=weak_base_url,
-                    api_key=weak_api_key,
-                    temperature=summary_temperature,
-                    timeout=summary_timeout,
-                    messages=None,
-                    add_cache_control=False,
-                    thinking_enabled=False,
-                )
-            elif weak_provider == "g4f":
-                from src.llm.g4f_client import _get_g4f_response
-                result = _get_g4f_response(
                     prompt=summary_prompt,
                     system_prompt="You are an expert summarizer for a stock trading bot.",
                     model=weak_model,
@@ -820,20 +789,6 @@ def _execute_primary_call(
                     max_retries=3,
                     max_tokens=max_tokens,
                 )
-            elif provider == "g4f":
-                from src.llm.g4f_client import _get_g4f_response
-                result = _get_g4f_response(
-                    prompt=prompt if messages is None else "",
-                    system_prompt=system_prompt if messages is None else "",
-                    model=model, base_url=base_url, api_key=api_key,
-                    temperature=temperature, timeout=effective_timeout,
-                    messages=api_messages,
-                    add_cache_control=add_cache_control,
-                    thinking_enabled=thinking_enabled,
-                    reasoning_effort=reasoning_effort,
-                    max_retries=3,
-                    max_tokens=max_tokens,
-                )
             else:
                 from src.llm.llm_client import _get_ollama_response
                 result = _get_ollama_response(
@@ -1094,18 +1049,6 @@ def _execute_fallback_call(
             api_messages, fallback_add_cache_control, thinking_enabled, request_type,
             reasoning_effort, e, _get_openai_response, max_tokens=max_tokens
         )
-    elif fallback_provider == "g4f":
-        from src.llm.g4f_client import _get_g4f_models, _get_g4f_response
-        fallback_models = _get_g4f_models(model_type)
-        fallback_base_url = None
-        fallback_api_key = None
-
-        return _try_fallback_models(
-            "g4f", fallback_models, fallback_base_url, fallback_api_key,
-            model_type, messages, prompt, system_prompt, temperature, effective_timeout,
-            api_messages, fallback_add_cache_control, thinking_enabled, request_type,
-            reasoning_effort, e, _get_g4f_response, max_tokens=max_tokens
-        )
     elif fallback_provider == "ollama":
         if model_type == "mind":
             fallback_models = settings.OLLAMA_MIND_FALLBACK_MODEL or settings.OLLAMA_FALLBACK_MODEL
@@ -1234,20 +1177,6 @@ def _try_aol_model(
                     max_retries=3,
                     max_tokens=max_tokens,
                 )
-            elif aol_provider == "g4f":
-                from src.llm.g4f_client import _get_g4f_response
-                result = _get_g4f_response(
-                    prompt=prompt if messages is None else "",
-                    system_prompt=system_prompt if messages is None else "",
-                    model=aol_model, base_url=aol_base_url, api_key=aol_api_key,
-                    temperature=temperature, timeout=effective_timeout,
-                    messages=aol_api_messages,
-                    add_cache_control=aol_add_cache_control,
-                    thinking_enabled=thinking_enabled,
-                    reasoning_effort=reasoning_effort,
-                    max_retries=3,
-                    max_tokens=max_tokens,
-                )
             else:
                 from src.llm.llm_client import _get_ollama_response
                 result = _get_ollama_response(
@@ -1314,12 +1243,7 @@ def _get_primary_provider_config(model_type: str) -> Tuple[str, List[str], str, 
             models = settings.OPENAI_ACTUATOR_MODEL or settings.OPENAI_MODEL
             base_url = settings.OPENAI_ACTUATOR_BASE_URL or settings.OPENAI_BASE_URL
             api_key = settings.OPENAI_ACTUATOR_API_KEY or settings.OPENAI_API_KEY
-    elif provider == "g4f":
-        from src.llm.g4f_client import _get_g4f_models
-        models = _get_g4f_models(model_type)
-        base_url = None
-        api_key = None
-    else:  # ollama
+    elif provider == "ollama":
         if model_type == "mind":
             models = settings.OLLAMA_MIND_MODEL or settings.OLLAMA_MODEL
             base_url = settings.OLLAMA_MIND_BASE_URL or settings.OLLAMA_BASE_URL
@@ -1336,6 +1260,8 @@ def _get_primary_provider_config(model_type: str) -> Tuple[str, List[str], str, 
             models = settings.OLLAMA_ACTUATOR_MODEL or settings.OLLAMA_MODEL
             base_url = settings.OLLAMA_ACTUATOR_BASE_URL or settings.OLLAMA_BASE_URL
             api_key = settings.OLLAMA_ACTUATOR_API_KEY or settings.OLLAMA_API_KEY
+    else:
+        raise ValueError(f"Unsupported LLM provider: {provider}")
     return provider, models, base_url, api_key
 
 
@@ -1927,12 +1853,7 @@ def _get_fallback_config(model_type: str, provider: str = None) -> Tuple[Optiona
             fb_models = settings.OPENAI_ACTUATOR_FALLBACK_MODEL or settings.OPENAI_FALLBACK_MODEL
             fb_base_url = settings.OPENAI_ACTUATOR_FALLBACK_BASE_URL or settings.OPENAI_FALLBACK_BASE_URL or settings.OPENAI_BASE_URL
             fb_api_key = settings.OPENAI_ACTUATOR_FALLBACK_API_KEY or settings.OPENAI_FALLBACK_API_KEY or settings.OPENAI_API_KEY
-    elif fallback_provider == "g4f":
-        from src.llm.g4f_client import _get_g4f_models
-        fb_models = _get_g4f_models(model_type)
-        fb_base_url = None
-        fb_api_key = None
-    else:  # ollama
+    elif fallback_provider == "ollama":
         if model_type == "mind":
             fb_models = settings.OLLAMA_MIND_FALLBACK_MODEL or settings.OLLAMA_FALLBACK_MODEL
             fb_base_url = settings.OLLAMA_MIND_FALLBACK_BASE_URL or settings.OLLAMA_FALLBACK_BASE_URL or settings.OLLAMA_BASE_URL
@@ -1949,6 +1870,8 @@ def _get_fallback_config(model_type: str, provider: str = None) -> Tuple[Optiona
             fb_models = settings.OLLAMA_ACTUATOR_FALLBACK_MODEL or settings.OLLAMA_FALLBACK_MODEL
             fb_base_url = settings.OLLAMA_ACTUATOR_FALLBACK_BASE_URL or settings.OLLAMA_FALLBACK_BASE_URL or settings.OLLAMA_BASE_URL
             fb_api_key = settings.OLLAMA_ACTUATOR_FALLBACK_API_KEY or settings.OLLAMA_FALLBACK_API_KEY or settings.OLLAMA_API_KEY
+    else:
+        raise ValueError(f"Unsupported fallback LLM provider: {fallback_provider}")
 
     if not fb_models:
         return (fallback_provider, [], fb_base_url, fb_api_key)

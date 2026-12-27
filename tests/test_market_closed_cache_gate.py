@@ -10,7 +10,7 @@ from src.llm import cache
 from src.llm.cache import MarketClosedError, get_cached_llm_response
 
 ROLES = ("mind", "actuator", "weak", "sentiment")
-PROVIDERS = ("ollama", "openai", "g4f")
+PROVIDERS = ("ollama", "openai")
 
 _MODEL_LIST_ATTRS = [
     "OLLAMA_MODEL", "OPENAI_MODEL",
@@ -73,10 +73,7 @@ def isolated_llm_settings(monkeypatch):
 
 def _configure_primary(monkeypatch, provider, role, model):
     monkeypatch.setattr(cache.settings, "LLM_PROVIDER", provider)
-    if provider == "g4f":
-        monkeypatch.setattr("src.llm.g4f_client._get_g4f_models", lambda model_type: [model])
-    else:
-        monkeypatch.setattr(cache.settings, f"{provider.upper()}_{role.upper()}_MODEL", [model])
+    monkeypatch.setattr(cache.settings, f"{provider.upper()}_{role.upper()}_MODEL", [model])
 
 
 def _forbid_provider_calls(monkeypatch):
