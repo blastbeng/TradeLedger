@@ -1359,38 +1359,34 @@ class TelegramBot:
                             provider_name = settings.LLM_MIND_PROVIDER or settings.LLM_PROVIDER
                             if provider_name == "ollama":
                                 model_name = settings.OLLAMA_MIND_MODEL
-                            elif provider_name == "g4f":
-                                from src.llm.g4f_client import _get_g4f_models
-                                model_name = _get_g4f_models("mind")
-                            else:
+                            elif provider_name == "openai":
                                 model_name = settings.OPENAI_MIND_MODEL
+                            else:
+                                model_name = None
                         elif model == "weak":
                             provider_name = settings.LLM_WEAK_PROVIDER or settings.LLM_PROVIDER
                             if provider_name == "ollama":
                                 model_name = settings.OLLAMA_WEAK_MODEL
-                            elif provider_name == "g4f":
-                                from src.llm.g4f_client import _get_g4f_models
-                                model_name = _get_g4f_models("weak")
-                            else:
+                            elif provider_name == "openai":
                                 model_name = settings.OPENAI_WEAK_MODEL
+                            else:
+                                model_name = None
                         elif model == "sentiment":
                             provider_name = settings.LLM_SENTIMENT_PROVIDER or settings.LLM_PROVIDER
                             if provider_name == "ollama":
                                 model_name = settings.OLLAMA_SENTIMENT_MODEL
-                            elif provider_name == "g4f":
-                                from src.llm.g4f_client import _get_g4f_models
-                                model_name = _get_g4f_models("sentiment")
-                            else:
+                            elif provider_name == "openai":
                                 model_name = settings.OPENAI_SENTIMENT_MODEL
+                            else:
+                                model_name = None
                         else:
                             provider_name = settings.LLM_ACTUATOR_PROVIDER or settings.LLM_PROVIDER
                             if provider_name == "ollama":
                                 model_name = settings.OLLAMA_ACTUATOR_MODEL
-                            elif provider_name == "g4f":
-                                from src.llm.g4f_client import _get_g4f_models
-                                model_name = _get_g4f_models("actuator")
-                            else:
+                            elif provider_name == "openai":
                                 model_name = settings.OPENAI_ACTUATOR_MODEL
+                            else:
+                                model_name = None
                     # Settings models are lists, join them into a clean string
                     if isinstance(model_name, list):
                         model_name = ", ".join(model_name) if model_name else "N/A"
