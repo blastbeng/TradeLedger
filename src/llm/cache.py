@@ -628,6 +628,42 @@ def _build_cache_key(
         return f"llm:{hashlib.sha256(key_data.encode()).hexdigest()}"
 
 
+def _resolve_cache_key_candidates(
+    messages: Optional[List[Dict[str, str]]],
+    system_prompt: str,
+    model_type: str,
+    provider: Optional[str],
+    models: List[str],
+    cache_temp: Optional[float],
+    market_hash: Optional[str],
+    prompt: str,
+    filter_blacklisted: bool = True,
+) -> List[Tuple[str, Optional[str], str]]:
+    """Return ``(cache_key, provider, model)`` for each model that can produce a response.
+
+    Responses are stored under the key of the model that actually produced
+    them (see ``get_cached_llm_response``), not under ``models[0]``. A cache
+    lookup therefore must enumerate the configured pool, carrying each
+    candidate's own model so a hit always reports true provenance.
+    """
+    if not provider or not models:
+        return []
+    if isinstance(models, str):
+        models = [models]
+    redis_client = get_redis_client() if filter_blacklisted else None
+    candidates: List[Tuple[str, Optional[str], str]] = []
+    seen = set()
+    for m in models:
+        if not m or m in seen:
+            continue
+        seen.add(m)
+        if redis_client is not None and _is_model_blacklisted(redis_client, m):
+            continue
+        key = _build_cache_key(messages, system_prompt, model_type, provider, m, cache_temp, market_hash, prompt)
+        candidates.append((key, provider, m))
+    return candidates
+
+
 def _get_cached_response(
     redis_client,
     cache_key: str,
@@ -643,11 +679,28 @@ def _get_cached_response(
             try:
                 data = json.loads(cached)
                 if isinstance(data, dict) and "response" in data:
+                    # Never serve an entry whose stored provenance does not match
+                    # the (provider, model) namespace of the key we looked up:
+                    # a mismatched entry is cross-model cache poisoning.
+                    stored_provider = data.get("provider")
+                    stored_model = data.get("model")
+                    if model is not None and stored_model is not None and stored_model != model:
+                        logger.warning(
+                            "Ignoring LLM cache entry with mismatched model: key_model=%s stored_model=%s",
+                            model, stored_model,
+                        )
+                        return None
+                    if provider is not None and stored_provider is not None and stored_provider != provider:
+                        logger.warning(
+                            "Ignoring LLM cache entry with mismatched provider: key_provider=%s stored_provider=%s",
+                            provider, stored_provider,
+                        )
+                        return None
                     logger.info("LLM cache hit: key=%.32s, model_type=%s", cache_key, model_type)
                     _save_metric({
                         "timestamp": time.time(),
-                        "provider": data.get("provider", provider),
-                        "model": data.get("model", model),
+                        "provider": stored_provider if stored_provider is not None else provider,
+                        "model": stored_model if stored_model is not None else model,
                         "model_type": model_type,
                         "prompt_tokens": 0,
                         "completion_tokens": 0,
@@ -1310,29 +1363,25 @@ def _build_closed_market_candidate_keys(
     gate_temp: Optional[float],
     market_hash: Optional[str],
     prompt: str,
-) -> List[str]:
-    """Build candidate cache keys for the actually configured provider/models.
+) -> List[Tuple[str, Optional[str], str]]:
+    """Build candidate cache keys for the fail-closed market-closed gate.
 
-    Used by the fail-closed market-closed gate to serve entries cached during
-    market hours without issuing any LLM call. Mirrors the key the store path
-    writes: primary provider/models (with the sentiment -> weak fallback) and,
-    when LLM_FALLBACK_ENABLED, the role fallback provider/models.
+    Mirrors every key the store path can write: primary provider/models for the
+    role (including the sentiment -> weak fallback), role fallback models when
+    ``LLM_FALLBACK_ENABLED``, and AOL last-resort models. Used to serve
+    entries cached during market hours without issuing any LLM call.
     """
-    candidates: List[str] = []
+    candidates: List[Tuple[str, Optional[str], str]] = []
     seen = set()
 
     def _add(prov: Optional[str], models, key_model_type: str) -> None:
-        if not prov or not models:
-            return
-        if isinstance(models, str):
-            models = [models]
-        for m in models:
-            if not m:
-                continue
-            key = _build_cache_key(messages, system_prompt, key_model_type, prov, m, gate_temp, market_hash, prompt)
+        for key, cand_provider, cand_model in _resolve_cache_key_candidates(
+            messages, system_prompt, key_model_type, prov, models, gate_temp, market_hash, prompt,
+            filter_blacklisted=False,
+        ):
             if key not in seen:
                 seen.add(key)
-                candidates.append(key)
+                candidates.append((key, cand_provider, cand_model))
 
     key_model_type = model_type
     try:
@@ -1357,6 +1406,11 @@ def _build_closed_market_candidate_keys(
             logger.debug("Market-closed gate: fallback provider config unavailable (%s)", e)
             fb_provider, fb_models = None, []
         _add(fb_provider, fb_models, key_model_type)
+
+    try:
+        _add(settings.AOL_LLM_PROVIDER, settings.AOL_LLM_MODEL, key_model_type)
+    except Exception as e:
+        logger.debug("Market-closed gate: AOL provider config unavailable (%s)", e)
 
     return candidates
 
@@ -1400,15 +1454,17 @@ def get_cached_llm_response(
     # the market is closed.
     if not is_market_session_active():
         # Serve from cache only when the market is closed. Build candidate cache
-        # keys for the configured provider/models so responses cached during
-        # market hours still hit; otherwise raise MarketClosedError (no provider call).
+        # keys for every model that could have produced a cached response
+        # (primary pool, fallback pool when enabled, AOL last resort) so
+        # responses cached during market hours still hit; otherwise raise
+        # MarketClosedError (no provider call).
         gate_temp = round(_get_effective_temperature(model_type, temperature), 2)
         candidates = _build_closed_market_candidate_keys(
             messages, system_prompt, model_type, gate_temp, market_hash, prompt
         )
-        for k in candidates:
+        for k, cand_provider, cand_model in candidates:
             try:
-                cached_gate = _get_cached_response(redis_client, k, model_type, None, None, request_type)
+                cached_gate = _get_cached_response(redis_client, k, model_type, cand_provider, cand_model, request_type)
             except Exception:
                 cached_gate = None
             if cached_gate:
@@ -1487,20 +1543,33 @@ def get_cached_llm_response(
         else:
             logger.warning("Market is closed but no fallback model is configured for model_type=%s. Using primary model to avoid downtime.", model_type)
 
-    cache_key_model = models[0] if models else "unknown"
-    cache_key = _build_cache_key(messages, system_prompt, model_type, provider, cache_key_model, cache_temp, market_hash, prompt)
-
-    cached_data = _get_cached_response(redis_client, cache_key, model_type, provider, cache_key_model, request_type)
-    if cached_data:
-        return cached_data
+    # Look up entries only in the namespaces of models that can actually
+    # execute for this request (not blindly under models[0]), so a response
+    # produced by one model is never served as another model's answer.
+    cache_candidates = _resolve_cache_key_candidates(
+        messages, system_prompt, model_type, provider, models, cache_temp, market_hash, prompt
+    )
+    for candidate_key, candidate_provider, candidate_model in cache_candidates:
+        cached_data = _get_cached_response(
+            redis_client, candidate_key, model_type, candidate_provider, candidate_model, request_type
+        )
+        if cached_data:
+            return cached_data
 
     logger.debug("LLM cache miss: model_type=%s, system_prompt=%.200s..., prompt=%.500s...", model_type, system_prompt, prompt)
-    
+
+    # Snapshot the caller's prompt inputs: context-window management may
+    # replace `messages`/`prompt`, but the cache key must always derive from
+    # the original request so repeat calls hit the stored entry.
+    key_messages = messages
+    key_prompt = prompt
+    primary_model_hint = models[0] if models else "unknown"
+
     max_input_tokens = _get_max_input_tokens(provider, model_type, is_fallback)
     effective_limit = int(max_input_tokens * 0.8)
 
     messages, prompt = _manage_context_window(
-        messages, prompt, system_prompt, model_type, provider, cache_key_model, base_url, api_key, temperature, effective_timeout, max_input_tokens, effective_limit
+        messages, prompt, system_prompt, model_type, provider, primary_model_hint, base_url, api_key, temperature, effective_timeout, max_input_tokens, effective_limit
     )
 
     if messages is not None:
@@ -1591,9 +1660,14 @@ def get_cached_llm_response(
         "model": used_model,
         "is_fallback": is_fallback,
     })
+    # Key the entry by the (provider, model) that actually produced it —
+    # including fallback and AOL results — never by the pre-call models[0].
+    store_cache_key = _build_cache_key(
+        key_messages, system_prompt, model_type, used_provider, used_model, cache_temp, market_hash, key_prompt
+    )
     try:
-        redis_client.set(cache_key, cache_data, ex=ttl)
-        logger.debug("LLM cache miss – stored response for key %s (provider=%s, model=%s)", cache_key[:32], used_provider, used_model)
+        redis_client.set(store_cache_key, cache_data, ex=ttl)
+        logger.debug("LLM cache miss – stored response for key %s (provider=%s, model=%s)", store_cache_key[:32], used_provider, used_model)
     except Exception as e:
         logger.warning(f"Redis cache setex failed: {type(e).__name__}: {e}. Response will not be cached.", exc_info=True)
     return {
