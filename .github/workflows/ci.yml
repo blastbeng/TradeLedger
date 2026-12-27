@@ -75,7 +75,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool
-          git clone --depth 1 --branch v0.4.0 https://github.com/TA-Lib/ta-lib.git /tmp/ta-lib
+          git clone --depth 1 --branch v0.8.4 https://github.com/TA-Lib/ta-lib.git /tmp/ta-lib
           cd /tmp/ta-lib
           chmod +x autogen.sh
           ./autogen.sh
