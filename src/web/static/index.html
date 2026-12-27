@@ -2650,7 +2650,7 @@
                 const sorted = sortData(data.failure_stats, failureStatsSort.key, failureStatsSort.dir, failureStatsSort.type);
                 sorted.forEach(s => {
                     const row = failureBody.insertRow();
-                    row.insertCell().textContent = s.model;
+                    row.insertCell().textContent = s.provider ? `${s.provider}/${s.model}` : s.model;
                     row.insertCell().textContent = s.fail_count;
                     row.insertCell().textContent = s.blacklist_level;
                     const blCell = row.insertCell();

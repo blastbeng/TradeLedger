@@ -378,6 +378,33 @@ def _save_metric(metric_data: dict) -> None:
         logger.warning("Failed to save LLM metric: %s", metric_err)
 
 
+# Providers known to the runtime. Used to disambiguate provider-scoped Redis
+# keys (`llm:blacklist:{provider}:{model}`) from legacy model-only keys.
+_KNOWN_LLM_PROVIDERS = ("ollama", "openai", "synthetic", "litellm")
+
+
+def _model_tracking_key(kind: str, model: str, provider: Optional[str] = None) -> str:
+    """Build a Redis key for blacklist/failure tracking.
+
+    Provider-scoped keys prevent a failure on one provider from blacklisting a
+    same-named model on another provider. ``provider=None`` yields the legacy
+    model-only key format (read back-compat / fallback).
+    """
+    if provider:
+        return f"llm:{kind}:{provider}:{model}"
+    return f"llm:{kind}:{model}"
+
+
+def _parse_tracking_key(key: str) -> Tuple[Optional[str], str]:
+    """Parse `llm:{kind}:{provider}:{model}` and legacy `llm:{kind}:{model}`."""
+    body = key.split(":", 2)[2] if key.count(":") >= 2 else key
+    for prov in _KNOWN_LLM_PROVIDERS:
+        prefix = f"{prov}:"
+        if body.startswith(prefix):
+            return prov, body[len(prefix):]
+    return None, body
+
+
 def _sync_blacklist_from_db():
     """Load active blacklisted models from DB into Redis on startup."""
     redis_client = get_redis_client()
@@ -385,6 +412,7 @@ def _sync_blacklist_from_db():
         active = get_active_blacklisted_models()
         for item in active:
             model = item["model"]
+            provider = item.get("provider") or None
             expires_at = item["expires_at"]
             if isinstance(expires_at, str):
                 expires_at = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
@@ -393,69 +421,98 @@ def _sync_blacklist_from_db():
             
             remaining_ttl = (expires_at - datetime.now(timezone.utc)).total_seconds()
             if remaining_ttl > 0:
-                redis_client.setex(f"llm:blacklist:{model}", int(remaining_ttl), "1")
+                key = _model_tracking_key("blacklist", model, provider)
+                redis_client.setex(key, int(remaining_ttl), "1")
             else:
-                remove_model_from_blacklist(model)
+                remove_model_from_blacklist(model, provider)
     except Exception as e:
         logger.warning(f"Failed to sync blacklist from DB: {e}", exc_info=True)
 
-def _is_model_blacklisted(redis_client, model: str) -> bool:
+def _is_model_blacklisted(redis_client, model: str, provider: Optional[str] = None) -> bool:
     """Check if a model is currently blacklisted in Redis.
+
+    Provider-scoped keys are checked first; legacy model-only keys are still
+    honoured for back-compat until they expire naturally.
 
     If the blacklist TTL is close to expiring (within 60 seconds), proactively
     removes the blacklist entry to allow the model to be retried sooner rather
     than waiting for the full TTL to elapse.
     """
     try:
-        key = f"llm:blacklist:{model}"
-        if not redis_client.exists(key):
+        scoped_key = _model_tracking_key("blacklist", model, provider) if provider else None
+        legacy_key = _model_tracking_key("blacklist", model)
+        active_key = None
+        if scoped_key and redis_client.exists(scoped_key):
+            active_key = scoped_key
+        elif redis_client.exists(legacy_key):
+            active_key = legacy_key
+        if active_key is None:
             return False
         # Recovery probe: if TTL is about to expire, remove the blacklist
         # early to allow a retry sooner.
-        ttl = redis_client.ttl(key)
+        ttl = redis_client.ttl(active_key)
         if ttl is not None and 0 < ttl <= 60:
             logger.info(
                 f"Model {model} blacklist TTL nearly expired ({ttl}s), "
                 f"removing blacklist early for retry."
             )
-            redis_client.delete(key)
-            redis_client.delete(f"llm:fail_count:{model}")
-            redis_client.delete(f"llm:blacklist_level:{model}")
-            try:
-                remove_model_from_blacklist(model)
-            except Exception:
-                pass
+            if active_key == scoped_key:
+                redis_client.delete(scoped_key)
+                redis_client.delete(_model_tracking_key("fail_count", model, provider))
+                redis_client.delete(_model_tracking_key("blacklist_level", model, provider))
+                try:
+                    remove_model_from_blacklist(model, provider)
+                except Exception:
+                    pass
+            else:
+                redis_client.delete(legacy_key)
+                redis_client.delete(_model_tracking_key("fail_count", model))
+                redis_client.delete(_model_tracking_key("blacklist_level", model))
+                try:
+                    remove_model_from_blacklist(model)
+                except Exception:
+                    pass
             return False
         return True
     except Exception:
         return False
 
-def _record_model_success(redis_client, model: str):
-    """Reset failure counters on successful call."""
+def _record_model_success(redis_client, model: str, provider: Optional[str] = None):
+    """Reset failure counters for (provider, model) on successful call."""
     try:
-        redis_client.delete(f"llm:fail_count:{model}")
-        redis_client.delete(f"llm:blacklist_level:{model}")
-        remove_model_from_blacklist(model)
+        if provider:
+            redis_client.delete(_model_tracking_key("fail_count", model, provider))
+            redis_client.delete(_model_tracking_key("blacklist_level", model, provider))
+            remove_model_from_blacklist(model, provider)
+        else:
+            redis_client.delete(_model_tracking_key("fail_count", model))
+            redis_client.delete(_model_tracking_key("blacklist_level", model))
+            remove_model_from_blacklist(model)
     except Exception as e:
         logger.debug(f"Failed to record model success: {type(e).__name__}: {e}")
 
 def _record_model_failure(redis_client, model: str, provider: str, error: str):
-    """Track failures and blacklist model if threshold reached."""
+    """Track failures per (provider, model) and blacklist if threshold reached."""
     try:
-        fail_count = redis_client.incr(f"llm:fail_count:{model}")
-        redis_client.expire(f"llm:fail_count:{model}", 3600)  # 1 hour window
+        fail_key = _model_tracking_key("fail_count", model, provider)
+        level_key = _model_tracking_key("blacklist_level", model, provider)
+        blacklist_key = _model_tracking_key("blacklist", model, provider)
+        fail_count = redis_client.incr(fail_key)
+        redis_client.expire(fail_key, 3600)  # 1 hour window
         
         if fail_count >= 5:
-            level = int(redis_client.get(f"llm:blacklist_level:{model}") or 1)
+            level = int(redis_client.get(level_key) or 1)
             ttl = min(1800 * level, 7200)  # 30min * level, max 2h
-            redis_client.setex(f"llm:blacklist:{model}", ttl, "1")
-            redis_client.incr(f"llm:blacklist_level:{model}")
-            redis_client.expire(f"llm:blacklist_level:{model}", 86400 * 7)  # keep level for 7 days
-            redis_client.delete(f"llm:fail_count:{model}")
+            redis_client.setex(blacklist_key, ttl, "1")
+            redis_client.incr(level_key)
+            redis_client.expire(level_key, 86400 * 7)  # keep level for 7 days
+            redis_client.delete(fail_key)
             
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
             add_model_to_blacklist(model, provider, error[:500], expires_at)
-            logger.warning(f"Model {model} blacklisted for {ttl}s due to repeated failures.")
+            logger.warning(
+                f"Model {model} (provider={provider}) blacklisted for {ttl}s due to repeated failures."
+            )
     except Exception as e:
         logger.warning(f"Failed to record model failure: {e}", exc_info=True)
 
@@ -479,37 +536,48 @@ def get_model_failure_stats() -> List[Dict[str, Any]]:
             logger.warning(f"SCAN failed for pattern {pattern}: {e}")
         return out
 
+    def _entry(provider: Optional[str], model: str) -> Dict[str, Any]:
+        entry_key = (provider or "", model)
+        if entry_key not in stats:
+            stats[entry_key] = {
+                "provider": provider,
+                "model": model,
+                "fail_count": 0,
+                "blacklist_level": 0,
+                "blacklisted": False,
+                "ttl_remaining": 0,
+            }
+        return stats[entry_key]
+
     try:
         # Get all fail count keys
         fail_keys = _scan_keys("llm:fail_count:*")
         for key in fail_keys:
             if isinstance(key, bytes):
                 key = key.decode('utf-8')
-            model = key.split(":", 2)[2]
-            count = int(redis_client.get(key) or 0)
-            stats[model] = {"model": model, "fail_count": count, "blacklist_level": 0, "blacklisted": False, "ttl_remaining": 0}
+            provider, model = _parse_tracking_key(key)
+            entry = _entry(provider, model)
+            entry["fail_count"] = int(redis_client.get(key) or 0)
         
         # Get all blacklist level keys
         level_keys = _scan_keys("llm:blacklist_level:*")
         for key in level_keys:
             if isinstance(key, bytes):
                 key = key.decode('utf-8')
-            model = key.split(":", 2)[2]
-            if model not in stats:
-                stats[model] = {"model": model, "fail_count": 0, "blacklist_level": 0, "blacklisted": False, "ttl_remaining": 0}
-            stats[model]["blacklist_level"] = int(redis_client.get(key) or 1)
+            provider, model = _parse_tracking_key(key)
+            entry = _entry(provider, model)
+            entry["blacklist_level"] = int(redis_client.get(key) or 1)
         
         # Get all active blacklist keys
         blacklist_keys = _scan_keys("llm:blacklist:*")
         for key in blacklist_keys:
             if isinstance(key, bytes):
                 key = key.decode('utf-8')
-            model = key.split(":", 2)[2]
-            if model not in stats:
-                stats[model] = {"model": model, "fail_count": 0, "blacklist_level": 0, "blacklisted": False, "ttl_remaining": 0}
-            stats[model]["blacklisted"] = True
+            provider, model = _parse_tracking_key(key)
+            entry = _entry(provider, model)
+            entry["blacklisted"] = True
             ttl = redis_client.ttl(key)
-            stats[model]["ttl_remaining"] = ttl if ttl > 0 else 0
+            entry["ttl_remaining"] = ttl if ttl > 0 else 0
             
     except Exception as e:
         logger.warning(f"Failed to get model failure stats: {e}", exc_info=True)
@@ -626,7 +694,7 @@ def _resolve_cache_key_candidates(
         if not m or m in seen:
             continue
         seen.add(m)
-        if redis_client is not None and _is_model_blacklisted(redis_client, m):
+        if redis_client is not None and _is_model_blacklisted(redis_client, m, provider):
             continue
         key = _build_cache_key(messages, system_prompt, model_type, provider, m, cache_temp, market_hash, prompt)
         candidates.append((key, provider, m))
@@ -765,7 +833,7 @@ def _execute_primary_call(
 ) -> Tuple[str, dict, str, str, bool]:
     """Execute the primary LLM call and return response, usage, and model info."""
     redis_client = get_redis_client()
-    available_models = [m for m in models if not _is_model_blacklisted(redis_client, m)]
+    available_models = [m for m in models if not _is_model_blacklisted(redis_client, m, provider)]
     
     if not available_models:
         raise RuntimeError("All primary models are blacklisted or unavailable")
@@ -810,7 +878,7 @@ def _execute_primary_call(
             if not response_text or not response_text.strip():
                 raise RuntimeError("LLM returned an empty response")
             
-            _record_model_success(redis_client, model)
+            _record_model_success(redis_client, model, provider)
             return response_text, usage, provider, model, is_fallback
         except Exception as e:
             latency_ms = (time.time() - start_time) * 1000
@@ -919,7 +987,7 @@ def _try_fallback_models(
             )
 
     redis_client = get_redis_client()
-    available_fallback_models = [m for m in fallback_models if not _is_model_blacklisted(redis_client, m)]
+    available_fallback_models = [m for m in fallback_models if not _is_model_blacklisted(redis_client, m, provider_name)]
     
     if not available_fallback_models:
         logger.warning("All fallback models are blacklisted or unavailable.")
@@ -951,7 +1019,7 @@ def _try_fallback_models(
             )
             response_text = result["content"]
             usage = result.get("usage", {})
-            _record_model_success(redis_client, fallback_model)
+            _record_model_success(redis_client, fallback_model, provider_name)
             return response_text, usage, provider_name, fallback_model, True
         except Exception as fallback_e:
             fallback_latency = (time.time() - fallback_start) * 1000
@@ -1141,7 +1209,7 @@ def _try_aol_model(
             )
 
     redis_client = get_redis_client()
-    available_models = [m for m in aol_models if not _is_model_blacklisted(redis_client, m)]
+    available_models = [m for m in aol_models if not _is_model_blacklisted(redis_client, m, aol_provider)]
     if not available_models:
         logger.warning("All AOL models are blacklisted. Bypassing blacklist for last-resort fallback.")
         available_models = aol_models
@@ -1193,7 +1261,7 @@ def _try_aol_model(
                 )
             response_text = result["content"]
             usage = result.get("usage", {})
-            _record_model_success(redis_client, aol_model)
+            _record_model_success(redis_client, aol_model, aol_provider)
             return response_text, usage, aol_provider, aol_model
         except Exception as aol_e:
             logger.warning("AOL model %s failed: %s", aol_model, aol_e, exc_info=True)

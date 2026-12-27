@@ -3513,11 +3513,22 @@ def get_active_blacklisted_models() -> List[Dict[str, Any]]:
     finally:
         conn.close()
 
-def remove_model_from_blacklist(model: str) -> None:
-    """Remove a model from the blacklist."""
+def remove_model_from_blacklist(model: str, provider: Optional[str] = None) -> None:
+    """Remove a model from the blacklist.
+
+    When ``provider`` is given, only a row owned by that provider is deleted
+    (legacy model-only rows are left untouched rather than clobbering another
+    provider's blacklist entry).
+    """
     conn = get_connection()
     try:
-        conn.execute(_adapt_sql("DELETE FROM llm_model_blacklist WHERE model = %s"), (model,))
+        if provider:
+            conn.execute(
+                _adapt_sql("DELETE FROM llm_model_blacklist WHERE model = %s AND provider = %s"),
+                (model, provider),
+            )
+        else:
+            conn.execute(_adapt_sql("DELETE FROM llm_model_blacklist WHERE model = %s"), (model,))
         conn.commit()
     finally:
         conn.close()
