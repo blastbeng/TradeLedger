@@ -1303,6 +1303,64 @@ def _get_effective_temperature(model_type: str, temperature: Optional[float]) ->
         return settings.LLM_TEMPERATURE
 
 
+def _build_closed_market_candidate_keys(
+    messages: Optional[List[Dict[str, str]]],
+    system_prompt: str,
+    model_type: str,
+    gate_temp: Optional[float],
+    market_hash: Optional[str],
+    prompt: str,
+) -> List[str]:
+    """Build candidate cache keys for the actually configured provider/models.
+
+    Used by the fail-closed market-closed gate to serve entries cached during
+    market hours without issuing any LLM call. Mirrors the key the store path
+    writes: primary provider/models (with the sentiment -> weak fallback) and,
+    when LLM_FALLBACK_ENABLED, the role fallback provider/models.
+    """
+    candidates: List[str] = []
+    seen = set()
+
+    def _add(prov: Optional[str], models, key_model_type: str) -> None:
+        if not prov or not models:
+            return
+        if isinstance(models, str):
+            models = [models]
+        for m in models:
+            if not m:
+                continue
+            key = _build_cache_key(messages, system_prompt, key_model_type, prov, m, gate_temp, market_hash, prompt)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(key)
+
+    key_model_type = model_type
+    try:
+        provider, models = _get_primary_provider_config(key_model_type)[:2]
+    except Exception as e:
+        logger.debug("Market-closed gate: primary provider config unavailable (%s)", e)
+        provider, models = None, []
+    if not models and key_model_type == "sentiment":
+        # Mirror the store path: sentiment without models falls back to weak.
+        key_model_type = "weak"
+        try:
+            provider, models = _get_primary_provider_config(key_model_type)[:2]
+        except Exception as e:
+            logger.debug("Market-closed gate: weak provider config unavailable for sentiment (%s)", e)
+            provider, models = None, []
+    _add(provider, models, key_model_type)
+
+    if settings.LLM_FALLBACK_ENABLED:
+        try:
+            fb_provider, fb_models = _get_fallback_config(key_model_type, provider)[:2]
+        except Exception as e:
+            logger.debug("Market-closed gate: fallback provider config unavailable (%s)", e)
+            fb_provider, fb_models = None, []
+        _add(fb_provider, fb_models, key_model_type)
+
+    return candidates
+
+
 def get_cached_llm_response(
     prompt: str,
     system_prompt: str = "",
@@ -1342,18 +1400,12 @@ def get_cached_llm_response(
     # the market is closed.
     if not is_market_session_active():
         # Serve from cache only when the market is closed. Build candidate cache
-        # keys over the configured providers so responses cached during market
-        # hours still hit; otherwise raise MarketClosedError (no provider call).
-        gate_temp = _get_effective_temperature(model_type, temperature)
-        candidates = []
-        for p in ("openai", "ollama", "g4f"):
-            try:
-                _, _models, _, _ = _get_primary_provider_config(model_type) if p == "openai" else (p, [], None, None)
-            except Exception:
-                _models = []
-            if _models:
-                candidates.append(_build_cache_key(messages, system_prompt, model_type, p, _models[0], gate_temp, market_hash, prompt))
-        candidates.append(_build_cache_key(messages, system_prompt, model_type, "gate", "market_closed", gate_temp, market_hash, prompt))
+        # keys for the configured provider/models so responses cached during
+        # market hours still hit; otherwise raise MarketClosedError (no provider call).
+        gate_temp = round(_get_effective_temperature(model_type, temperature), 2)
+        candidates = _build_closed_market_candidate_keys(
+            messages, system_prompt, model_type, gate_temp, market_hash, prompt
+        )
         for k in candidates:
             try:
                 cached_gate = _get_cached_response(redis_client, k, model_type, None, None, request_type)
@@ -1766,10 +1818,10 @@ def _should_use_primary_model(allow_open_positions_bypass: bool = False) -> bool
     return result
 
 
-def _get_fallback_provider_config(model_type: str, provider: str = None):
-    """Return (provider, model, base_url, api_key) for the fallback configuration.
+def _get_fallback_config(model_type: str, provider: str = None) -> Tuple[Optional[str], List[str], Optional[str], Optional[str]]:
+    """Return (provider, models, base_url, api_key) for the role fallback configuration.
 
-    Returns (None, None, None, None) if no fallback is configured.
+    Returns (None, [], None, None) if no fallback is configured.
     If no explicit fallback provider is configured, defaults to the primary provider.
     """
     if model_type == "mind":
@@ -1782,7 +1834,7 @@ def _get_fallback_provider_config(model_type: str, provider: str = None):
         fallback_provider = settings.LLM_ACTUATOR_FALLBACK_PROVIDER or settings.LLM_FALLBACK_PROVIDER or provider
 
     if not fallback_provider:
-        return (None, None, None, None)
+        return (None, [], None, None)
 
     if fallback_provider == "openai":
         if model_type == "mind":
@@ -1825,6 +1877,21 @@ def _get_fallback_provider_config(model_type: str, provider: str = None):
             fb_api_key = settings.OLLAMA_ACTUATOR_FALLBACK_API_KEY or settings.OLLAMA_FALLBACK_API_KEY or settings.OLLAMA_API_KEY
 
     if not fb_models:
+        return (fallback_provider, [], fb_base_url, fb_api_key)
+
+    if isinstance(fb_models, str):
+        fb_models = [fb_models]
+    return (fallback_provider, list(fb_models), fb_base_url, fb_api_key)
+
+
+def _get_fallback_provider_config(model_type: str, provider: str = None):
+    """Return (provider, model, base_url, api_key) for the fallback configuration.
+
+    Returns (None, None, None, None) if no fallback is configured; picks one
+    model at random when several fallback models are configured.
+    """
+    fallback_provider, fb_models, fb_base_url, fb_api_key = _get_fallback_config(model_type, provider)
+    if not fallback_provider or not fb_models:
         return (None, None, None, None)
 
     fb_model = random.choice(fb_models)

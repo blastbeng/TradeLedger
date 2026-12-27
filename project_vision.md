@@ -734,11 +734,13 @@ The pipeline, in order:
    a calendar failure fails **closed**. Outside the session **no LLM calls
    happen at all** — the gateway serves from Redis only and otherwise raises
    `MarketClosedError`; callers must degrade to non-LLM behaviour (HOLD / skip),
-   never retry. The cache-only path probes a candidate key for the
-   **OpenAI-configured** model of the role plus a synthetic
-   `gate/market_closed` key, so decisions cached during market hours stay
-   reusable after the close; ollama/g4f cache keys are not probed on this path,
-   which is a known limitation of the gate.
+   never retry. The cache-only path resolves the **actually configured**
+   provider and models for the role — including the sentiment→weak fallback and,
+   when `LLM_FALLBACK_ENABLED`, the role fallback provider/models — and probes
+   one candidate key per configured `(provider, model)`, mirroring the
+   open-market store key (same provider/model/temperature rounding), so
+   decisions cached during market hours stay reusable after the close for
+   ollama/openai/g4f alike, without any provider call.
    `force_primary_model` bypasses only the fallback-model downgrade, never this
    gate, and open positions do not bypass it.
 2. **Role resolution.** `model_type` (mind / actuator / weak / sentiment)
