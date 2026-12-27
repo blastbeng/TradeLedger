@@ -230,8 +230,8 @@ Copy `.env.example` to `.env` and fill in your settings. Here are the key variab
 ### Web Authentication
 
 The web API fails closed: protected `/api/v1/*` endpoints (including trading controls)
-return HTTP `503` when `WEB_USERNAME` and/or `WEB_PASSWORD` are unset. Set both to enable
-session-cookie + CSRF authentication. Existing deployments with empty credentials must
+return HTTP `503` when `WEB_USERNAME` and/or `WEB_PASSWORD` are unset, and `/api/v1/ws`
+rejects the WebSocket handshake. Set both to enable session-cookie + CSRF authentication. Existing deployments with empty credentials must
 configure them, or explicitly opt out with `WEB_AUTH_DISABLED=true` (insecure, logs a
 warning and disables auth/CSRF checks even if credentials are set). `/health` remains
 public for container healthchecks; `/api/v1/login` only succeeds when credentials are

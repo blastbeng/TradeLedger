@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from src.config.settings import settings
 from src.web import app as web_app
@@ -95,6 +96,14 @@ def test_csrf_dependency_fails_closed_without_credentials(client, fake_redis, co
 
     assert response.status_code == 503
     assert "WEB_AUTH_DISABLED" in response.json()["detail"]
+
+
+def test_websocket_fails_closed_without_credentials(client, fake_redis, configure_auth):
+    configure_auth(None, None, False)
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/api/v1/ws"):
+            pass
 
 
 def test_health_stays_public_without_credentials(client, configure_auth):

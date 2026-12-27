@@ -946,8 +946,11 @@ async def websocket_endpoint(websocket: WebSocket):
         # Fail-open if Redis is unavailable
         logger.warning(f"WebSocket rate limiter failed, allowing connection: {e}")
 
-    # Verify session for WebSocket
-    if settings.WEB_USERNAME and settings.WEB_PASSWORD:
+    # Verify session for WebSocket (fail-closed like verify_auth)
+    if not _web_auth_bypass_enabled():
+        if not _web_auth_configured():
+            await websocket.close(code=1008)  # Policy Violation
+            return
         token = websocket.cookies.get("session_token")
         if not token:
             await websocket.close(code=1008)  # Policy Violation
