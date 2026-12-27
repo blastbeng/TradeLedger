@@ -254,6 +254,17 @@ Copy `.env.example` to `.env` and fill in your settings. Here are the key variab
    python -m src.main
    ```
 
+## Continuous Integration (GitHub Actions)
+
+Workflow: `.github/workflows/ci.yml`, triggered on `pull_request` and on `push` to `main` (superseded runs are cancelled via `concurrency`).
+
+| Job | What it does |
+|-----|--------------|
+| `static` | `python -m compileall -q src tests` on Python 3.11 (no heavy dependencies) |
+| `test` | Builds the TA-Lib C library from tag `v0.8.4`, installs `requirements.txt` and `requirements-dev.txt`, starts PostgreSQL 15 and Redis 7 service containers, then runs `python -m pytest tests/ -q` |
+
+The `test` job sets throwaway CI-only values `DB_HOST=localhost`, `DB_PORT=5432`, `DB_NAME=trade_ledger`, `DB_USER=trade_ledger`, `DB_PASSWORD=trade_ledger_ci`, `REDIS_HOST=localhost`, `REDIS_PORT=6379`, `REDIS_DB=2`. No repository secrets or variables are required. Container image build/publish and deployment are not part of this workflow.
+
 ## Telegram Commands
 
 | Command | Description |
