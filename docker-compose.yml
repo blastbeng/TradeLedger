@@ -4,10 +4,10 @@ services:
     image: postgres:18-alpine
     container_name: trade-ledger-postgres
     restart: unless-stopped
-    # Port published only on the LAN interface (bot connects via 192.168.1.13:5432),
-    # not on all interfaces / not internet-exposed.
+    # Publish Postgres only on loopback: the bot reaches it on the compose
+    # network as `postgres:5432`, nobody else needs it.
     ports:
-      - "192.168.1.13:5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: ${DB_NAME:-trade_ledger}
       POSTGRES_USER: ${DB_USER:-trade_ledger}
@@ -24,10 +24,8 @@ services:
       retries: 5
 
   bot:
-    build: .
     container_name: trade-ledger
-    image: "blastbeng/trade-ledger:1.0.0"
-    pull_policy: build
+    image: "ghcr.io/blastbeng/trade-ledger:main"
     restart: unless-stopped
     ports:
       - "8083:8083"
@@ -38,11 +36,6 @@ services:
       - PGID=1000
       - TZ=Europe/Rome
       - HOME=/app/data
-      # Route all LLM traffic through the local llmtrim MITM proxy (compresses
-      # LLM payloads to cut token usage). Topology: bot -> llmtrim -> ollama.com
-      # The proxy only intercepts LLM API hosts; all other traffic is unaffected.
-      - LLM_PROXY_URL=http://192.168.1.13:43117
-      - LLM_PROXY_CA_BUNDLE=/app/data/llmtrim-ca.pem
     user: "${PUID:-1000}:${PGID:-1000}"
     depends_on:
       postgres:
@@ -57,9 +50,9 @@ services:
   trade-ledger-redis-dummy:
     image: alpine
     container_name: trade-ledger-redis-dummy
-    command: sh -c "until nc -z 192.168.1.13 6379; do echo 'Waiting for redis...'; sleep 2; done; echo 'Redis found!'; sleep infinity"
+    command: sh -c "until nc -z 192.168.1.160 6379; do echo 'Waiting for redis...'; sleep 2; done; echo 'Redis found!'; sleep infinity"
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 192.168.1.13 6379"]
+      test: ["CMD-SHELL", "nc -z 192.168.1.160 6379"]
       interval: 30s
       timeout: 5s
       retries: 12
