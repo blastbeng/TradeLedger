@@ -5,6 +5,7 @@ import time
 
 from src.config.settings import settings
 from src.database import get_indicators, get_ohlcv
+from src.trading.components.market_data_manager import is_llm_active_now
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,12 @@ class ReevalMarketConditionMonitor:
         - Extreme indicator values or Bollinger Band squeeze breakouts on tracked symbols
         """
         engine = self.engine
+        # Hard gate: automatic market-condition triggers must not fire (nor send
+        # notifications / force re-evaluations) while trading and re-evaluation
+        # are paused outside pre-market/open hours.
+        if not await is_llm_active_now(self.event_bus):
+            logger.debug("Market closed; skipping market condition re-evaluation trigger.")
+            return
         # Respect a cooldown so we don't re-evaluate too frequently
         last_triggered_key = "trading:last_triggered_reeval"
         last_triggered = await asyncio.to_thread(engine.redis.get, last_triggered_key)

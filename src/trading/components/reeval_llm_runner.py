@@ -5,7 +5,13 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.config.settings import settings
-from src.llm.cache import get_cached_llm_response, compute_market_hash, estimate_tokens
+from src.llm.cache import (
+    MarketClosedError,
+    compute_market_hash,
+    estimate_tokens,
+    get_cached_llm_response,
+    is_market_session_active,
+)
 from src.llm.prompts import build_stock_selection_prompt, build_system_prompt, compact_prompt, build_stock_selection_messages, build_final_selection_messages
 from src.utils.macro_data import get_macro_economic_context
 
@@ -84,6 +90,11 @@ class ReevalLLMRunner:
 
         Returns a list of parsed chunk result dicts.
         """
+        # Fail-closed market gate: no LLM chunk calls outside pre-market/open.
+        if not is_market_session_active():
+            logger.info("Market closed; skipping symbol re-evaluation LLM chunk calls.")
+            return []
+
         engine = self.engine
         system_prompt = compact_prompt(build_system_prompt(task_type="stock_selection"))
 
@@ -253,6 +264,11 @@ class ReevalLLMRunner:
                             )
                             chunk_response = result["response"]
                             break
+                        except MarketClosedError as e:
+                            # Fail-closed market gate: never retry and never log as
+                            # an LLM failure — the market closing is expected.
+                            logger.info(f"Chunk {chunk_idx + 1}/{len(chunks)} LLM call skipped: {e}")
+                            return None
                         except asyncio.TimeoutError:
                             if attempt < max_retries:
                                 logger.warning(f"Chunk {chunk_idx + 1}/{len(chunks)} LLM timed out (attempt {attempt + 1}). Retrying...")
@@ -347,6 +363,11 @@ class ReevalLLMRunner:
         """
         engine = self.engine
 
+        # Fail-closed market gate: no final selection call outside pre-market/open.
+        if not is_market_session_active():
+            logger.info("Market closed; skipping final selection LLM call.")
+            return None, None, None
+
         num_chunks = (len(sample_pairs) + settings.LLM_CHUNK_SIZE - 1) // settings.LLM_CHUNK_SIZE
         total_steps = 10 + num_chunks + 2
         logger.info("Re-evaluation step %d/%d: Calling LLM for final selection from %d chunk results...", total_steps - 1, total_steps, len(chunk_results))
@@ -430,6 +451,10 @@ class ReevalLLMRunner:
                     response = result["response"]
                     llm_provider = result["provider"]
                     llm_model = result["model"]
+                    break
+                except MarketClosedError as e:
+                    # Fail-closed market gate: no retry, not an LLM failure.
+                    logger.info(f"Final selection LLM call skipped: {e}")
                     break
                 except asyncio.TimeoutError:
                     if attempt < max_retries:

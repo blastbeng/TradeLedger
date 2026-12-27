@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from src.config.settings import settings
+from src.trading.components.market_data_manager import is_llm_active_now
 from src.trading.components.reeval_config_manager import ReevalConfigManager
 from src.trading.components.reeval_data_fetcher import ReevalDataFetcher
 from src.trading.components.reeval_market_condition_monitor import ReevalMarketConditionMonitor
@@ -475,6 +476,12 @@ class SymbolReevaluator:
         self._step = 0
         self._total_steps = 12
         engine = self.engine
+        # Hard gate: when the market is closed (outside pre-market/open),
+        # re-evaluation is fully paused — even for forced triggers, no LLM
+        # calls may be issued. Keep previously tracked symbols untouched.
+        if not await is_llm_active_now(engine.event_bus):
+            logger.info("Market closed; skipping symbol re-evaluation (fail-closed, no LLM calls).")
+            return
         ctx = ReevalContext(force=force)
         try:
             # Phase 1: Cooldown, assets, quotes
@@ -506,6 +513,12 @@ class SymbolReevaluator:
 
             # Phase 4: LLM evaluation
             await self._run_llm_evaluation(ctx)
+
+            # If the market closed while the LLM phase was running, fail closed:
+            # do not replace tracked symbols with an unreviewed fallback list.
+            if ctx.response is None and not await is_llm_active_now(engine.event_bus):
+                logger.info("Market closed during re-evaluation; keeping previously tracked symbols.")
+                return
 
             # Phase 5: Process response and finalize
             await self.process_llm_response(ctx)
