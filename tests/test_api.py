@@ -1,7 +1,8 @@
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from fastapi.testclient import TestClient
-from src.web.app import app, set_engine, verify_auth, verify_csrf
+from src.web.app import app, set_engine
+from src.config.settings import settings
 
 
 @pytest.fixture
@@ -9,12 +10,10 @@ def client():
     with patch("src.web.app.get_redis_client") as mock_redis, \
          patch("src.web.app.check_redis_connection", return_value=True), \
          patch("src.web.app.is_redis_available", return_value=True), \
-         patch("src.web.app.run_in_threadpool", new=AsyncMock(side_effect=lambda f, *args, **kwargs: f(*args, **kwargs))):
-        
-        # Bypass auth and CSRF using FastAPI dependency overrides
-        app.dependency_overrides[verify_auth] = lambda: True
-        app.dependency_overrides[verify_csrf] = lambda: True
-        
+         patch("src.web.app.run_in_threadpool", new=AsyncMock(side_effect=lambda f, *args, **kwargs: f(*args, **kwargs))), \
+         patch.object(settings, "WEB_AUTH_DISABLED", True):
+        # Explicit opt-in to unauthenticated access for the pre-existing mocked
+        # engine tests. Real auth/CSRF behavior is covered by test_web_auth.py.
         mock_redis_client = MagicMock()
         mock_redis.return_value = mock_redis_client
         mock_redis_client.zcard.return_value = 0
@@ -42,9 +41,6 @@ def client():
         
         with TestClient(app) as c:
             yield c
-        
-        # Clean up dependency overrides
-        app.dependency_overrides.clear()
 
 
 def test_health_endpoint(client):

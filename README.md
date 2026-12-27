@@ -123,8 +123,9 @@ Copy `.env.example` to `.env` and fill in your settings. Here are the key variab
 | `BANCA_D_ITALIA_BTP_NEWS_ENABLED` | Enable Banca d'Italia BTP news scraping | `false` |
 | `FACEBOOK_PAGE_ACCESS_TOKEN` | Facebook Graph API token | |
 | `FACEBOOK_PAGE_ID` | Facebook Page ID | |
-| `WEB_USERNAME` | Web dashboard username (optional) | |
-| `WEB_PASSWORD` | Web dashboard password (optional) | |
+| `WEB_USERNAME` | Web dashboard username (required unless `WEB_AUTH_DISABLED=true`) | |
+| `WEB_PASSWORD` | Web dashboard password (required unless `WEB_AUTH_DISABLED=true`) | |
+| `WEB_AUTH_DISABLED` | Explicitly disable web auth/CSRF checks (insecure) | `false` |
 | `WEB_RATE_LIMIT_REQUESTS` | Web rate limit requests per window | `300` |
 | `WEB_RATE_LIMIT_WINDOW` | Web rate limit window in seconds | `60` |
 | `BTP_FEE_PERC` | Fee percentage for BTP trades | `0.0024` |
@@ -225,6 +226,16 @@ Copy `.env.example` to `.env` and fill in your settings. Here are the key variab
 | `MAX_CORR_SYMBOLS` | Maximum number of symbols in correlation matrix computation | `50` |
 | `SENTIMENT_SHIFT_THRESHOLD` | Sentiment shift threshold to trigger immediate re-evaluation | `0.3` |
 | `NOTIFICATION_LOG_ENABLED` | Enable notification logging | `true` |
+
+### Web Authentication
+
+The web API fails closed: protected `/api/v1/*` endpoints (including trading controls)
+return HTTP `503` when `WEB_USERNAME` and/or `WEB_PASSWORD` are unset. Set both to enable
+session-cookie + CSRF authentication. Existing deployments with empty credentials must
+configure them, or explicitly opt out with `WEB_AUTH_DISABLED=true` (insecure, logs a
+warning and disables auth/CSRF checks even if credentials are set). `/health` remains
+public for container healthchecks; `/api/v1/login` only succeeds when credentials are
+configured.
 
 ## Quick Start (Docker)
 

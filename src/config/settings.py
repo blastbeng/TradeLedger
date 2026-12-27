@@ -1459,6 +1459,10 @@ class Settings(BaseSettings):
     WEB_PORT: int = 8083
     WEB_USERNAME: Optional[str] = None
     WEB_PASSWORD: Optional[str] = None
+    # Fail-closed by default: protected /api/v1/* endpoints return 503 when
+    # WEB_USERNAME/WEB_PASSWORD are unset. Set to true only to explicitly run
+    # the web API unauthenticated (insecure; logs a warning).
+    WEB_AUTH_DISABLED: bool = False
 
     # Web rate limiting
     WEB_RATE_LIMIT_REQUESTS: int = 300  # max requests per window

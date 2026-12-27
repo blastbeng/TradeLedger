@@ -66,10 +66,51 @@ def _resolve_llm_role_settings(role: str):
         url = None
     return provider, model, url
 
-async def verify_auth(request: Request):
-    """Verify the user is authenticated via a session cookie."""
-    if not settings.WEB_USERNAME or not settings.WEB_PASSWORD:
+_auth_disabled_warned = False
+
+
+def _web_auth_configured() -> bool:
+    return bool(settings.WEB_USERNAME and settings.WEB_PASSWORD)
+
+
+def _web_auth_bypass_enabled() -> bool:
+    """Return True only when the operator explicitly disabled web auth.
+
+    Logs once when the insecure opt-out is active so operators can spot it in
+    startup/request logs without flooding logs on every request.
+    """
+    global _auth_disabled_warned
+    if settings.WEB_AUTH_DISABLED:
+        if not _auth_disabled_warned:
+            logger.warning(
+                "WEB_AUTH_DISABLED is enabled: /api/v1/* endpoints are unauthenticated (insecure)."
+            )
+            _auth_disabled_warned = True
         return True
+    _auth_disabled_warned = False
+    return False
+
+
+def _web_auth_not_configured_error() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail=(
+            "Web authentication is not configured: set WEB_USERNAME and WEB_PASSWORD, "
+            "or explicitly set WEB_AUTH_DISABLED=true to run the web API unauthenticated."
+        ),
+    )
+
+
+async def verify_auth(request: Request):
+    """Verify the user is authenticated via a session cookie.
+
+    Fail-closed: when WEB_USERNAME/WEB_PASSWORD are unset, protected endpoints
+    return 503 unless the operator explicitly set WEB_AUTH_DISABLED=true.
+    """
+    if _web_auth_bypass_enabled():
+        return True
+    if not _web_auth_configured():
+        raise _web_auth_not_configured_error()
 
     token = request.cookies.get("session_token")
     if not token:
@@ -84,8 +125,10 @@ async def verify_auth(request: Request):
 
 async def verify_csrf(request: Request):
     """Verify the CSRF token from the X-CSRF-Token header matches the csrf_token cookie and the session."""
-    if not settings.WEB_USERNAME or not settings.WEB_PASSWORD:
+    if _web_auth_bypass_enabled():
         return True
+    if not _web_auth_configured():
+        raise _web_auth_not_configured_error()
 
     session_token = request.cookies.get("session_token")
     cookie_token = request.cookies.get("csrf_token")
