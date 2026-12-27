@@ -849,7 +849,7 @@ class Settings(BaseSettings):
     # must STOP instead of silently routing decisions to fallback models.
     # A missing/typo'd LLM_FALLBACK_ENABLED in .env must never re-enable fallback.
     LLM_FALLBACK_ENABLED: bool = False
-    # Prompt caching for DeepSeek (and other providers that support it)
+    # Prompt caching for free-tier providers via the OpenAI-compatible LiteLLM router
     LLM_PROMPT_CACHING_ENABLED: bool = True
     # Snapshot-hash semantic decision cache for Step-2 LLM reviews: when the
     # prompt payload inputs are unchanged since the last decision for a symbol,
@@ -857,10 +857,11 @@ class Settings(BaseSettings):
     # genuine Step-2 success paths; invalidated on position changes.
     LLM_DECISION_CACHE_ENABLED: bool = True
     LLM_DECISION_CACHE_TTL_SECONDS: int = 21600  # 6 hours
-    LLM_PROMPT_CACHING_PROVIDERS: Annotated[list[str], NoDecode] = ["deepseek", "ollama", "openai"]
-    # Providers that support the cache_control field (e.g., DeepSeek).
-    # Only these providers will receive the cache_control header.
-    LLM_PROMPT_CACHING_CONTROL_PROVIDERS: Annotated[list[str], NoDecode] = []
+    LLM_PROMPT_CACHING_PROVIDERS: Annotated[list[str], NoDecode] = ["openrouter", "cloudflare", "gemini", "groq"]
+    # Providers/model families that support the cache_control field.
+    # Entries match either the TradeLedger provider name or a model prefix
+    # (e.g. "openrouter" matches "openrouter/free"; trailing "/*" is accepted).
+    LLM_PROMPT_CACHING_CONTROL_PROVIDERS: Annotated[list[str], NoDecode] = ["openrouter", "cloudflare", "gemini", "groq"]
 
     # Cache version key to invalidate LLM cache on settings reload.
     # Automatically generated on instantiation; changes when settings.reload() is called.

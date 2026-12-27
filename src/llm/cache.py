@@ -843,6 +843,12 @@ def _execute_primary_call(
     for model in shuffled_models:
         start_time = time.time()
         try:
+            model_add_cache_control = (
+                add_cache_control
+                and _provider_matches_prompt_caching(
+                    provider, model, settings.LLM_PROMPT_CACHING_CONTROL_PROVIDERS
+                )
+            )
             if provider == "openai":
                 from src.llm.llm_client import _get_openai_response
                 result = _get_openai_response(
@@ -851,7 +857,7 @@ def _execute_primary_call(
                     model=model, base_url=base_url, api_key=api_key,
                     temperature=temperature, timeout=effective_timeout,
                     messages=api_messages,
-                    add_cache_control=add_cache_control,
+                    add_cache_control=model_add_cache_control,
                     thinking_enabled=thinking_enabled,
                     reasoning_effort=reasoning_effort,
                     max_retries=3,
@@ -865,7 +871,7 @@ def _execute_primary_call(
                     model=model, base_url=base_url, api_key=api_key,
                     temperature=temperature, timeout=effective_timeout,
                     messages=api_messages,
-                    add_cache_control=add_cache_control,
+                    add_cache_control=model_add_cache_control,
                     thinking_enabled=thinking_enabled,
                     reasoning_effort=reasoning_effort,
                     max_retries=3,
@@ -1001,6 +1007,12 @@ def _try_fallback_models(
             "for %s role (model=%s).", original_error, provider_name, model_type, fallback_model
         )
         fallback_start = time.time()
+        fallback_model_add_cache_control = (
+            add_cache_control
+            and _provider_matches_prompt_caching(
+                provider_name, fallback_model, settings.LLM_PROMPT_CACHING_CONTROL_PROVIDERS
+            )
+        )
         try:
             result = call_func(
                 prompt=prompt if messages is None else "",
@@ -1011,7 +1023,7 @@ def _try_fallback_models(
                 temperature=temperature,
                 timeout=settings.LLM_FALLBACK_TIMEOUT,
                 messages=api_messages,
-                add_cache_control=add_cache_control,
+                add_cache_control=fallback_model_add_cache_control,
                 thinking_enabled=thinking_enabled,
                 reasoning_effort=reasoning_effort,
                 max_retries=3,
@@ -1085,10 +1097,10 @@ def _execute_fallback_call(
         )
         raise
 
-    # Re-evaluate cache control for the fallback provider
+    # Re-evaluate cache control for the fallback provider (the per-model check
+    # happens in _try_fallback_models once the actual fallback model is chosen).
     fallback_add_cache_control = (
         settings.LLM_PROMPT_CACHING_ENABLED
-        and fallback_provider in settings.LLM_PROMPT_CACHING_CONTROL_PROVIDERS
         and messages is not None
     )
 
@@ -1226,9 +1238,10 @@ def _try_aol_model(
                 aol_api_messages.extend(messages)
 
             aol_add_cache_control = (
-                settings.LLM_PROMPT_CACHING_ENABLED
-                and aol_provider in settings.LLM_PROMPT_CACHING_CONTROL_PROVIDERS
-                and messages is not None
+                add_cache_control
+                and _provider_matches_prompt_caching(
+                    aol_provider, aol_model, settings.LLM_PROMPT_CACHING_CONTROL_PROVIDERS
+                )
             )
 
             if aol_provider == "openai":
@@ -1331,6 +1344,34 @@ def _get_primary_provider_config(model_type: str) -> Tuple[str, List[str], str, 
     else:
         raise ValueError(f"Unsupported LLM provider: {provider}")
     return provider, models, base_url, api_key
+
+
+def _provider_matches_prompt_caching(
+    provider: Optional[str],
+    model: Optional[str],
+    configured: Optional[List[str]],
+) -> bool:
+    """Return True when provider or model prefix matches a caching-provider entry.
+
+    Entries may be TradeLedger provider names (e.g. "openai") or model-family
+    prefixes for OpenAI-compatible routers (e.g. "openrouter" matches
+    "openrouter/free"). Trailing "/" or "*" wildcards are accepted.
+    """
+    provider_norm = (provider or "").strip().lower()
+    model_norm = (model or "").strip().lower()
+    for raw_entry in configured or []:
+        entry = str(raw_entry).strip().lower().rstrip("/*")
+        if not entry:
+            continue
+        if provider_norm == entry:
+            return True
+        if model_norm and (
+            model_norm == entry
+            or model_norm.startswith(entry + "/")
+            or model_norm.startswith(entry + ":")
+        ):
+            return True
+    return False
 
 
 def _get_effective_temperature(model_type: str, temperature: Optional[float]) -> float:
@@ -1515,10 +1556,10 @@ def get_cached_llm_response(
     else:
         effective_timeout = settings.LLM_TIMEOUT
 
-    # Determine whether to add the cache_control header (only for providers that support it)
+    # Prompt caching is evaluated per executed model below; this flag only
+    # enables the per-model cache_control check for message-list calls.
     add_cache_control = (
         settings.LLM_PROMPT_CACHING_ENABLED
-        and provider in settings.LLM_PROMPT_CACHING_CONTROL_PROVIDERS
         and messages is not None
     )
 
