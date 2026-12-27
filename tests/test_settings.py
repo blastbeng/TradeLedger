@@ -59,3 +59,29 @@ def test_parse_temperature_range_invalid_format():
 def test_parse_temperature_range_invalid_range_format():
     with pytest.raises(ValueError):
         Settings.parse_temperature_range("0.2-abc")
+
+from pydantic import ValidationError
+
+
+def test_settings_rejects_g4f_provider():
+    with pytest.raises(ValidationError, match="gpt4free is no longer available"):
+        Settings(_env_file=None, LLM_PROVIDER="g4f")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "LLM_MIND_PROVIDER", "LLM_ACTUATOR_PROVIDER", "LLM_WEAK_PROVIDER", "LLM_SENTIMENT_PROVIDER",
+        "LLM_FALLBACK_PROVIDER", "LLM_MIND_FALLBACK_PROVIDER", "LLM_ACTUATOR_FALLBACK_PROVIDER",
+        "LLM_WEAK_FALLBACK_PROVIDER", "LLM_SENTIMENT_FALLBACK_PROVIDER", "AOL_LLM_PROVIDER",
+    ],
+)
+def test_settings_rejects_g4f_role_and_fallback_providers(field):
+    with pytest.raises(ValidationError, match="gpt4free is no longer available"):
+        Settings(_env_file=None, **{field: "g4f"})
+
+
+@pytest.mark.parametrize("provider", ["", "ollama", "openai"])
+def test_settings_accepts_supported_optional_providers(provider):
+    s = Settings(_env_file=None, LLM_PROVIDER="ollama", LLM_FALLBACK_PROVIDER=provider)
+    assert s.LLM_FALLBACK_PROVIDER == provider

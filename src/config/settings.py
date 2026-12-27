@@ -5,6 +5,13 @@ from pydantic import field_validator, model_validator, PrivateAttr
 from pydantic_settings import BaseSettings, NoDecode
 from typing import Annotated, Optional
 
+_G4F_REMOVED_ERROR = (
+    "The 'g4f' LLM provider was removed because gpt4free is no longer available. "
+    "Migrate LLM_PROVIDER and any role/fallback provider settings to 'ollama' or 'openai' "
+    "and remove all G4F_* variables."
+)
+
+
 class Settings(BaseSettings):
     # Private attribute to hold reload callbacks
     _reload_callbacks: list = PrivateAttr(default_factory=list)
@@ -743,8 +750,25 @@ class Settings(BaseSettings):
     @field_validator("LLM_PROVIDER")
     @classmethod
     def validate_llm_provider(cls, v: str) -> str:
-        if v not in ("ollama", "openai", "g4f"):
-            raise ValueError("LLM_PROVIDER must be 'ollama', 'openai', or 'g4f'")
+        if v == "g4f":
+            raise ValueError(_G4F_REMOVED_ERROR)
+        if v not in ("ollama", "openai"):
+            raise ValueError("LLM_PROVIDER must be 'ollama' or 'openai'")
+        return v
+
+    @field_validator(
+        "LLM_MIND_PROVIDER", "LLM_ACTUATOR_PROVIDER", "LLM_WEAK_PROVIDER", "LLM_SENTIMENT_PROVIDER",
+        "LLM_FALLBACK_PROVIDER", "LLM_MIND_FALLBACK_PROVIDER", "LLM_ACTUATOR_FALLBACK_PROVIDER",
+        "LLM_WEAK_FALLBACK_PROVIDER", "LLM_SENTIMENT_FALLBACK_PROVIDER", "AOL_LLM_PROVIDER",
+    )
+    @classmethod
+    def validate_optional_llm_provider(cls, v: str) -> str:
+        if not v:
+            return v
+        if v == "g4f":
+            raise ValueError(_G4F_REMOVED_ERROR)
+        if v not in ("ollama", "openai"):
+            raise ValueError("LLM provider must be empty, 'ollama', or 'openai'")
         return v
 
     @field_validator(
@@ -1659,9 +1683,7 @@ class Settings(BaseSettings):
                 raise ValueError("OpenAI LLM provider is selected but OPENAI_API_KEY is not set.")
             if not (self.OPENAI_MODEL or (self.OPENAI_MIND_MODEL and self.OPENAI_ACTUATOR_MODEL)):
                 raise ValueError("OpenAI LLM provider is selected but no model is configured (OPENAI_MODEL or OPENAI_MIND_MODEL/OPENAI_ACTUATOR_MODEL).")
-        elif self.LLM_PROVIDER == "g4f":
-            # g4f dynamically manages models, so no specific model or API key validation is needed here.
-            pass
+
 
         # Enforce the no-fallback trading invariant: if fallback is disabled,
         # no fallback provider/model may be configured, otherwise a stale or
