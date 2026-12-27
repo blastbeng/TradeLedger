@@ -1276,8 +1276,11 @@ telemetry surface, and the Docker health endpoint.
 **Security model (single-user, self-hosted).**
 
 - `verify_auth` — a `session_token` cookie checked against Redis (`session:{token}`,
-  24 h TTL). If `WEB_USERNAME`/`WEB_PASSWORD` are unset, auth is disabled entirely
-  (trusted-LAN deployment).
+  24 h TTL). **Fail-closed:** if `WEB_USERNAME`/`WEB_PASSWORD` are unset, protected
+  `/api/v1/*` routes return `503` (setup required) unless the operator explicitly sets
+  `WEB_AUTH_DISABLED=true` (default `false`, logged warning; disables auth/CSRF checks
+  even when credentials are set). The `/api/v1/ws` WebSocket applies the same
+  fail-closed credential/session check (policy close `1008`).
 - `verify_csrf` — double-submit CSRF: the `X-CSRF-Token` header must equal the
   `csrf_token` cookie, which must equal `csrf:{session_token}` in Redis, all compared
   with `secrets.compare_digest`. Every mutating route requires it.
