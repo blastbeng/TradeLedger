@@ -59,8 +59,9 @@ jobs:
       REDIS_HOST: localhost
       REDIS_PORT: "6379"
       REDIS_DB: "2"
-      TA_INCLUDE_PATH: /usr/include
-      TA_LIBRARY_PATH: /usr/lib
+      TA_INCLUDE_PATH: /home/runner/.local/ta-lib/include
+      TA_LIBRARY_PATH: /home/runner/.local/ta-lib/lib
+      LD_LIBRARY_PATH: /home/runner/.local/ta-lib/lib
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +72,14 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+      - name: Cache TA-Lib C library
+        id: talib-c-cache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.local/ta-lib
+          key: ta-lib-c-${{ runner.os }}-${{ runner.arch }}-v0.8.4
       - name: Install TA-Lib C library
+        if: steps.talib-c-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool
@@ -79,13 +87,25 @@ jobs:
           cd /tmp/ta-lib
           chmod +x autogen.sh
           ./autogen.sh
-          ./configure --prefix=/usr
+          ./configure --prefix="$HOME/.local/ta-lib"
           make -C src -j"$(nproc)"
-          sudo make -C src install
-          sudo ldconfig
+          make -C src install
+      - name: Cache TA-Lib Python wheel
+        id: talib-py-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/talib-wheel
+          key: ta-lib-py-${{ runner.os }}-${{ runner.arch }}-cp311-v1-${{ hashFiles('requirements.txt') }}
+      - name: Build TA-Lib Python wheel
+        if: steps.talib-py-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/talib-wheel
+          python -m pip wheel --no-deps "git+https://github.com/TA-Lib/ta-lib-python.git" -w ~/.cache/talib-wheel
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt -r requirements-dev.txt
+          python -m pip install ~/.cache/talib-wheel/*.whl
+          grep -v '^git+https://github.com/TA-Lib/ta-lib-python.git$' requirements.txt > /tmp/requirements-ci.txt
+          python -m pip install -r /tmp/requirements-ci.txt -r requirements-dev.txt
       - name: Run test suite
         run: python -m pytest tests/ -q
