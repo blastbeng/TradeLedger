@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.trading.components.pause_resume_manager import PauseResumeManager
+from src.trading.components.pause_resume_manager import PauseResumeManager, _coerce_bool
 
 
 def _make_manager():
@@ -113,3 +113,83 @@ async def test_llm_resume_decision_still_works():
 
     clear_keys.assert_called_once()
     engine._reeval_trigger.set.assert_called_once()
+
+
+# --- resume_trading boolean coercion (issue #28) ---
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (True, True),
+        (False, False),
+        (1, True),
+        (0, False),
+        ("true", True),
+        ("TRUE", True),
+        (" true ", True),
+        ("yes", True),
+        ("1", True),
+        ("false", False),
+        ("False", False),
+        ("no", False),
+        ("0", False),
+        (None, None),
+        ("maybe", None),
+        ([], None),
+        ({}, None),
+        (2, None),
+        (1.0, None),
+    ],
+)
+def test_coerce_bool_matrix(raw, expected):
+    assert _coerce_bool(raw) is expected
+
+
+async def _run_decision(decision_payload, incr_return=1):
+    m, engine = _make_manager()
+    _redis_values(engine)
+    engine.redis.incr = MagicMock(return_value=incr_return)
+
+    response = {"response": json.dumps(decision_payload), "provider": "p", "model": "m"}
+    with patch("src.trading.components.pause_resume_manager.get_cached_llm_response",
+               return_value=response), \
+         patch("src.trading.components.pause_resume_manager.compute_market_hash",
+               return_value="h"), \
+         patch("src.utils.pause_utils.clear_trading_pause_keys") as clear_keys:
+        await m.check_pause_resume_decision()
+    return engine, clear_keys
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("truthy", [True, "true", "TRUE", 1, "yes"])
+async def test_truthy_resume_trading_values_resume(truthy):
+    engine, clear_keys = await _run_decision({"resume_trading": truthy, "reason": "ok"})
+
+    clear_keys.assert_called_once()
+    engine._reeval_trigger.set.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("falsy", [False, "false", "FALSE", 0, "no"])
+async def test_falsy_resume_trading_values_stay_paused_and_count(falsy):
+    engine, clear_keys = await _run_decision({"resume_trading": falsy, "reason": "still bad"})
+
+    clear_keys.assert_not_called()
+    engine._reeval_trigger.set.assert_not_called()
+    # stay-paused path increments the consecutive keep counter
+    keep_calls = [c for c in engine.redis.incr.call_args_list
+                  if c.args and c.args[0] == "trading:pause:keep_count"]
+    assert len(keep_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [None, "maybe", []])
+async def test_unrecognized_resume_trading_values_fail_closed_with_warning(bad, caplog):
+    with caplog.at_level("WARNING"):
+        engine, clear_keys = await _run_decision({"resume_trading": bad, "reason": "?"})
+
+    # fail-closed: stays paused, neither resumed nor keep-counter incremented
+    clear_keys.assert_not_called()
+    engine._reeval_trigger.set.assert_not_called()
+    engine.redis.incr.assert_not_called()
+    assert any("Invalid resume_trading value" in rec.getMessage() for rec in caplog.records)

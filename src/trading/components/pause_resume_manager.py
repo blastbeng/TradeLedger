@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import time
+from typing import Optional
 
 from src.config.settings import settings
 from src.llm.cache import get_cached_llm_response, compute_market_hash
@@ -11,6 +12,31 @@ from src.llm.system_prompt import get_past_mistakes_block
 from src.strategies.llm_parser import parse_llm_json
 
 logger = logging.getLogger(__name__)
+
+_TRUE_BOOL_STRINGS = frozenset({"true", "1", "yes"})
+_FALSE_BOOL_STRINGS = frozenset({"false", "0", "no"})
+
+
+def _coerce_bool(value) -> Optional[bool]:
+    """Coerce an LLM boolean decision field to a strict bool.
+
+    Accepts native booleans, ``0``/``1`` integers and the common text forms
+    (``"true"``/``"false"``/``"yes"``/``"no"``/``"1"``/``"0"``, case-insensitive).
+    Any other value returns ``None`` so callers keep their fail-closed handling.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value in (0, 1):
+            return bool(value)
+        return None
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUE_BOOL_STRINGS:
+            return True
+        if normalized in _FALSE_BOOL_STRINGS:
+            return False
+    return None
 
 
 class PauseResumeManager:
@@ -245,7 +271,11 @@ class PauseResumeManager:
                         )
                 return
 
-            resume_trading = decision.get("resume_trading")
+            raw_resume_trading = decision.get("resume_trading")
+            # Coerce truthy/falsy model output ("true", "false", 1, 0, ...) so a
+            # non-bool value cannot silently skip both the resume and the
+            # stay-paused (keep counter) paths.
+            resume_trading = _coerce_bool(raw_resume_trading)
             reason = decision.get("reason", "")
 
             if resume_trading is True:
@@ -398,4 +428,4 @@ class PauseResumeManager:
                             summary={"action": "PAUSE", "reason": f"LLM keep paused: {reason}" if reason else "LLM keep paused", "model_type": "actuator", "llm_provider": llm_provider, "llm_model": llm_model}
                         )
             else:
-                logger.warning(f"Invalid resume_trading value in LLM response: {resume_trading}")
+                logger.warning(f"Invalid resume_trading value in LLM response: {raw_resume_trading!r}")
