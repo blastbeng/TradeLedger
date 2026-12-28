@@ -1290,13 +1290,16 @@ telemetry surface, and the Docker health endpoint.
   (`session:{token}`, 24 h) and a **second** token bound to that session
   (`csrf:{token}`). The session cookie is `httponly`; the CSRF cookie is
   deliberately **not** httponly, because the dashboard's JavaScript has to read it
-  and echo it back in a header.
+  and echo it back in a header. Both cookies get the `Secure` attribute when
+  `WEB_COOKIE_SECURE=true` (default `false` for plain-HTTP local installs).
 - **Rate limiting middleware**: sliding-window counters in Redis sorted sets
   (`rate_limit:{ip}`, `rate_limit:global` at 10× the per-IP budget,
   `ws_rate_limit:{ip}` for WebSocket handshakes), limits read fresh from `settings`
   on every request so `settings.reload()` takes effect instantly. Each request is
   recorded as a `uuid4` member scored by timestamp, so two requests in the same
-  millisecond cannot overwrite each other's count. Over budget ⇒ `429`. On Redis
+  millisecond cannot overwrite each other's count. Over budget ⇒ `429`. The client IP
+  is the socket peer unless `WEB_TRUST_PROXY_HEADERS=true` (default `false`), in which
+  case a valid `X-Forwarded-For` address is used. On Redis
   failure the limiter **fails open** — the dashboard must stay usable when the cache
   layer is down, and this is one of the few places where fail-open is intentional.
 - `/health` is registered directly on the app, unauthenticated, and returns 503
@@ -1353,15 +1356,19 @@ background task, so an HTTP request never waits on the engine):
   its next read.
 - `/force-reeval`, `/force-download`, `/force-backfill` — symbol re-evaluation,
   tracked-symbol OHLCV download, full-universe backfill.
-- `/restart` — `await engine.stop()` then `sys.exit(0)`: a clean shutdown that lets
-  Docker's restart policy bring the container back.
+- `/restart` — returns `{"status": "restarting"}` first, then sends `SIGTERM` to the
+  process after a short delay; `main.py` runs its normal graceful shutdown (stops the
+  engine, flushes state, closes server/pool) and Docker's restart policy brings the
+  container back. No `sys.exit()` inside the async handler.
 - `/llm-metrics/reset` — wipes the SQL side (`reset_llm_metrics`,
   `clear_all_blacklisted_models`, `reset_llm_decision_quality`) **and** the Redis side
   (`llm:metrics:*`, `llm:blacklist:*`, `llm:fail_count:*`, `llm:blacklist_level:*`):
   a reset that left the circuit breakers armed would be a reset in name only.
 - `/simulate/backtest/{symbol}`, `/simulate/decision/{symbol}` — the Simulation Lab:
   run the backtester, or a full Step-1 + Step-2 decision, for one symbol without
-  touching live state.
+  touching live state. Symbol path parameters are validated against the allowed
+  ticker / `.MI` suffix / UCITS ETF / BTP ISIN format and rejected with `400` before
+  any market-data or LLM work is triggered.
 
 **Market-aware guards.** `/resume`, `/sell` and `/manual-trade` are refused with 400
 when the XMIL market is closed — the bot will not act on, or record, trades against a

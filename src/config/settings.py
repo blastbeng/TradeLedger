@@ -1464,6 +1464,12 @@ class Settings(BaseSettings):
     # WEB_USERNAME/WEB_PASSWORD are unset. Set to true only to explicitly run
     # the web API unauthenticated (insecure; logs a warning).
     WEB_AUTH_DISABLED: bool = False
+    # Add the `Secure` attribute to session/CSRF cookies. Keep false for plain
+    # HTTP local installs; set true when the dashboard is served over HTTPS.
+    WEB_COOKIE_SECURE: bool = False
+    # Honour X-Forwarded-For for rate limiting ONLY when the app sits behind a
+    # trusted reverse proxy. Disabled by default so clients cannot spoof buckets.
+    WEB_TRUST_PROXY_HEADERS: bool = False
 
     # Web rate limiting
     WEB_RATE_LIMIT_REQUESTS: int = 300  # max requests per window

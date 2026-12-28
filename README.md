@@ -126,6 +126,8 @@ Copy `.env.example` to `.env` and fill in your settings. Here are the key variab
 | `WEB_USERNAME` | Web dashboard username (required unless `WEB_AUTH_DISABLED=true`) | |
 | `WEB_PASSWORD` | Web dashboard password (required unless `WEB_AUTH_DISABLED=true`) | |
 | `WEB_AUTH_DISABLED` | Explicitly disable web auth/CSRF checks (insecure) | `false` |
+| `WEB_COOKIE_SECURE` | Add the `Secure` attribute to session/CSRF cookies (enable behind HTTPS) | `false` |
+| `WEB_TRUST_PROXY_HEADERS` | Honour `X-Forwarded-For` for rate limiting (enable only behind a trusted reverse proxy) | `false` |
 | `WEB_RATE_LIMIT_REQUESTS` | Web rate limit requests per window | `300` |
 | `WEB_RATE_LIMIT_WINDOW` | Web rate limit window in seconds | `60` |
 | `BTP_FEE_PERC` | Fee percentage for BTP trades | `0.0024` |
@@ -236,6 +238,14 @@ configure them, or explicitly opt out with `WEB_AUTH_DISABLED=true` (insecure, l
 warning and disables auth/CSRF checks even if credentials are set). `/health` remains
 public for container healthchecks; `/api/v1/login` only succeeds when credentials are
 configured.
+
+Set `WEB_COOKIE_SECURE=true` when the dashboard is served over HTTPS so the session and
+CSRF cookies carry the `Secure` attribute. Rate limiting keys on the socket peer address
+unless `WEB_TRUST_PROXY_HEADERS=true`, in which case a valid `X-Forwarded-For` client IP
+is used (enable only behind a trusted reverse proxy). `/api/v1/restart` returns first and
+then sends `SIGTERM` to the process so the normal graceful shutdown path runs and Docker's
+restart policy brings the container back; `/api/v1/simulate/*` rejects malformed symbol
+path parameters with `400` before any market-data or LLM work starts.
 
 ## Quick Start (Docker)
 
