@@ -15,7 +15,7 @@ from src.config.settings import settings
 from src.database import get_aggregate_sentiment_from_db
 from src.utils.redis_client import get_redis_client
 from src.llm.llm_client import get_llm_response
-from src.llm.cache import get_cached_llm_response, get_cached_llm_response_async
+from src.llm.cache import get_cached_llm_response, get_cached_llm_response_async, MarketClosedError
 from src.exchanges.proxy_utils import _get_proxies
 
 logger = logging.getLogger(__name__)
@@ -236,14 +236,14 @@ async def _batch_analyze_sentiments(articles: List[Dict[str, Any]]) -> None:
                         compound = max(-1.0, min(1.0, compound))
                         sorted_batch[j]["sentiment"] = {"label": label, "compound": round(compound, 4)}
                     continue
+        except MarketClosedError:
+            # Fail-closed market gate: no LLM calls at all when closed —
+            # degrade to neutral sentiment, no retry.
+            logger.debug("Sentiment batch skipped: market is closed.")
+            for item in sorted_batch:
+                item["sentiment"] = {"label": "neutral", "compound": 0.0}
+            continue
         except (ValueError, TypeError, KeyError, ConnectionError, TimeoutError, OSError, RuntimeError) as e:
-            if "Market is closed" in str(e):
-                # Fail-closed market gate: no LLM calls at all when closed —
-                # degrade to neutral sentiment, no retry.
-                logger.debug("Sentiment batch skipped: market is closed.")
-                for item in sorted_batch:
-                    item["sentiment"] = {"label": "neutral", "compound": 0.0}
-                continue
             # One lightweight retry for empty-response failures (gpt-oss occasionally
             # returns empty content on large batches): a retried call is cheaper than
             # silently degrading all 15 articles to neutral. Cache-miss calls only.
