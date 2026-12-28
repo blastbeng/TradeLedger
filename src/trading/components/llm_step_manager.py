@@ -6,7 +6,12 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from src.config.settings import settings
-from src.llm.cache import get_cached_llm_response, compute_market_hash, record_llm_circuit_breaker_failure
+from src.llm.cache import (
+    get_cached_llm_response,
+    compute_market_hash,
+    record_llm_circuit_breaker_failure,
+    MarketClosedError,
+)
 from src.llm.prompts import compact_prompt, build_system_prompt, build_backtest_variants_prompt, BacktestPromptData, build_analysis_messages
 from src.llm.system_prompt import get_past_mistakes_block
 from src.llm.backtest_prompts import build_backtest_variants_messages
@@ -154,12 +159,12 @@ class LLMStepManager:
             if isinstance(e, asyncio.TimeoutError):
                 record_llm_circuit_breaker_failure()
             # Fall through to fallback HOLD below
+        except MarketClosedError:
+            # Fail-closed market gate (MarketClosedError): no retry, no circuit
+            # breaker penalty — the market being closed is not an LLM failure.
+            logger.info(f"LLM Step 1a for {symbol} skipped: market is closed.")
+            return None, None, None, False, False
         except (ValueError, TypeError, RuntimeError, json.JSONDecodeError) as e:
-            if "Market is closed" in str(e):
-                # Fail-closed market gate (MarketClosedError): no retry, no circuit
-                # breaker penalty — the market being closed is not an LLM failure.
-                logger.info(f"LLM Step 1a for {symbol} skipped: market is closed.")
-                return None, None, None, False, False
             logger.error(f"LLM Step 1a parse/logic error for {symbol}: {type(e).__name__}: {e}")
             # Do not force retry or increment failures for parse errors, as the model is reachable.
             # Fall through to fallback HOLD below
@@ -378,12 +383,16 @@ class LLMStepManager:
                 llm_provider = response2["provider"]
                 llm_model = response2["model"]
                 is_fallback = response2.get("is_fallback", False)
+            except MarketClosedError as e2:
+                # Fail-closed market gate: market closed is not an LLM failure.
+                logger.info(f"LLM Step 1b retry for {symbol} skipped: market is closed.")
+                retry_error = e2
             except (ConnectionError, TimeoutError, OSError, ValueError, TypeError, RuntimeError, json.JSONDecodeError, asyncio.TimeoutError) as e2:
-                if "Market is closed" in str(e2):
-                    # Fail-closed market gate: market closed is not an LLM failure.
-                    logger.info(f"LLM Step 1b retry for {symbol} skipped: market is closed.")
-                else:
-                    logger.warning(f"LLM Step 1b response still invalid after first retry for {symbol}: {type(e2).__name__}: {e2}. Retrying with simpler prompt.")
+                logger.warning(f"LLM Step 1b response still invalid after first retry for {symbol}: {type(e2).__name__}: {e2}. Retrying with simpler prompt.")
+                retry_error = e2
+            else:
+                retry_error = None
+            if retry_error is not None:
                 simpler_prompt = (
                     "Your previous responses were not valid JSON. "
                     "Output ONLY a valid JSON object with the following minimal structure: "
@@ -409,13 +418,15 @@ class LLMStepManager:
                     llm_provider = response3["provider"]
                     llm_model = response3["model"]
                     is_fallback = response3.get("is_fallback", False)
+                except MarketClosedError:
+                    # Fail-closed market gate: do not manufacture a fallback
+                    # HOLD via another LLM attempt — the market gate blocks it.
+                    logger.info(f"LLM Step 1b simpler retry for {symbol} skipped: market is closed.")
+                    preliminary_strategy = LLMStrategy(self._create_fallback_hold_signal(
+                        symbol, "Failed to parse LLM Step 1b response after simpler retry", strategy_model_type
+                    ))
                 except (ConnectionError, TimeoutError, OSError, ValueError, TypeError, RuntimeError, json.JSONDecodeError, asyncio.TimeoutError) as e3:
-                    if "Market is closed" in str(e3):
-                        # Fail-closed market gate: do not manufacture a fallback
-                        # HOLD via another LLM attempt — the market gate blocks it.
-                        logger.info(f"LLM Step 1b simpler retry for {symbol} skipped: market is closed.")
-                    else:
-                        logger.error(f"LLM Step 1b response still invalid after simpler retry for {symbol}: {type(e3).__name__}: {e3}")
+                    logger.error(f"LLM Step 1b response still invalid after simpler retry for {symbol}: {type(e3).__name__}: {e3}")
                     preliminary_strategy = LLMStrategy(self._create_fallback_hold_signal(
                         symbol, "Failed to parse LLM Step 1b response after simpler retry", strategy_model_type
                     ))
