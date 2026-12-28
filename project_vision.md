@@ -1865,6 +1865,19 @@ edges. Known gaps, stated honestly:
   tests — they are covered only indirectly, if at all.
 
 
+### 11.4 Autonomous maintenance policy
+
+TradeLedger is maintained by scheduled autonomous agent sessions with **no human
+review gate**. A session claims one eligible issue, branches `auto/issue-<n>-<slug>`,
+implements the change with tests, pushes, and treats GitHub Actions `CI` on the exact
+head SHA as the authoritative gate. When CI is green (and the diff is within the
+session's safety limits) the agent squash-merges its own PR, deletes the branch, and
+closes the issue — including auth/security and CI changes. `workflow:needs-human` is
+not a blocking label: never leave a PR ready and waiting for human approval. The
+fail-closed engineering invariants (§3) and CI verification remain mandatory;
+autonomy removes the human approval step, never the verification requirement.
+
+
 ## 12. The Whole Machine — One Pass Through It
 
 The preceding sections describe every subsystem in isolation. This closing chapter is
