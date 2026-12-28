@@ -161,15 +161,6 @@ class OrderExecutor(OrderExecutorBase):
                         async with self.shared_state._cycle_spent_lock:
                             self.shared_state._cycle_spent = max(0.0, self.shared_state._cycle_spent - q.get('amount', 0.0))
 
-        if signal.action == "SELL":
-            async with self.shared_state._positions_lock:
-                pos = self.shared_state.positions.get(symbol)
-                if pos and pos.get("_selling"):
-                    logger.info(f"Skipping SELL for {symbol}: already selling.")
-                    return
-                if pos:
-                    pos["_selling"] = True
-
         # In live mode, only execute during regular market hours (manual overrides are allowed anytime)
         if not await engine._is_market_open() and not (exit_reason and exit_reason.startswith("manual")):
             logger.info(f"Skipping {signal.action} for {symbol}: market closed (live mode).")
@@ -187,6 +178,19 @@ class OrderExecutor(OrderExecutorBase):
         base, quote = parts
         _exec_base = symbol.split("/")[0]
         _exec_is_btp = is_btp_isin(symbol)
+
+        # The _selling guard is only set once every early-return guard above has passed,
+        # so an aborted SELL (market closed, invalid symbol) can never leave it stuck True
+        # and silently block all later SELL/exit attempts for this symbol.
+        if signal.action == "SELL":
+            async with self.shared_state._positions_lock:
+                pos = self.shared_state.positions.get(symbol)
+                if pos and pos.get("_selling"):
+                    logger.info(f"Skipping SELL for {symbol}: already selling.")
+                    return
+                if pos:
+                    pos["_selling"] = True
+
         balance = await engine._get_cached_balance()
 
         if signal.action == "BUY":
