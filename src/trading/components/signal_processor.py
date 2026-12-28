@@ -43,6 +43,20 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+async def get_cached_sentiment_or_none(engine, symbol: str) -> Optional[Dict[str, Any]]:
+    """Awaitable wrapper used inside ``asyncio.gather``.
+
+    ``gather`` requires every argument to be a Future/coroutine/awaitable: an
+    inline ``... if settings.NEWS_ENABLED else None`` raises
+    ``TypeError: An asyncio.Future, a coroutine or an awaitable is required``
+    for every symbol whenever news is disabled.  This helper always returns an
+    awaitable and short-circuits to ``None`` when news is disabled.
+    """
+    if not settings.NEWS_ENABLED:
+        return None
+    return await engine._get_cached_sentiment(symbol)
+
+
 @dataclass
 class DecisionContext:
     symbol: str
@@ -1086,7 +1100,7 @@ class SignalProcessor:
         ) = await asyncio.gather(
             asyncio.to_thread(get_backtest_results_for_symbol, symbol, assigned_tf, 10),
             self._fetch_dividend_data(symbol, ticker),
-            engine._get_cached_sentiment(symbol) if settings.NEWS_ENABLED else None,
+            get_cached_sentiment_or_none(engine, symbol),
             engine._get_global_risk_multiplier(),
             asyncio.to_thread(engine.redis.get, "market:breadth:full"),
             engine.config_service.get_config("max_portfolio_exposure_pct"),
