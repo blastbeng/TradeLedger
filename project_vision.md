@@ -1276,7 +1276,11 @@ telemetry surface, and the Docker health endpoint.
 **Security model (single-user, self-hosted).**
 
 - `verify_auth` — a `session_token` cookie checked against Redis (`session:{token}`,
-  24 h TTL). **Fail-closed:** if `WEB_USERNAME`/`WEB_PASSWORD` are unset, protected
+  24 h TTL). Sessions/CSRF tokens are also mirrored to a bounded in-process TTL
+  map (`src/web/session_store.py`); reads prefer Redis and fall back to process
+  memory when Redis is unavailable or errors, so a Redis outage cannot trap the
+  UI in a 401/login loop (authentication is still required; in-process sessions
+  are lost on restart). **Fail-closed:** if `WEB_USERNAME`/`WEB_PASSWORD` are unset, protected
   `/api/v1/*` routes return `503` (setup required) unless the operator explicitly sets
   `WEB_AUTH_DISABLED=true` (default `false`, logged warning; disables auth/CSRF checks
   even when credentials are set). The `/api/v1/ws` WebSocket applies the same
