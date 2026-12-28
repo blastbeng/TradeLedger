@@ -1,10 +1,12 @@
 import asyncio
+import ipaddress
 import json
 import logging
 import math
 import os
+import re
 import secrets
-import sys
+import signal
 import time
 import uuid
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends, Request, Response, APIRouter, Body
@@ -24,6 +26,78 @@ from typing import Optional, List
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
+
+# Retained references to fire-and-forget tasks so they cannot be garbage-collected
+# mid-flight and their exceptions are observed/logged.
+_background_tasks: set = set()
+
+_RESTART_SHUTDOWN_DELAY_SECONDS = 0.25
+
+_SYMBOL_TICKER_PATTERN = re.compile(r"^[A-Z0-9]{1,15}(?:\.[A-Z0-9]{1,4})?$")
+_SYMBOL_QUOTE_PATTERN = re.compile(r"^[A-Z0-9]{2,6}$")
+
+
+def _track_background_task(task: asyncio.Task) -> asyncio.Task:
+    """Retain a background task and log any unhandled exception on completion."""
+    _background_tasks.add(task)
+
+    def _on_done(done_task: asyncio.Task) -> None:
+        _background_tasks.discard(done_task)
+        try:
+            exc = done_task.exception()
+        except asyncio.CancelledError:
+            return
+        if exc is not None:
+            logger.error("Background web task failed: %s", exc, exc_info=exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
+
+def _validate_symbol_path(symbol: str) -> str:
+    """Validate a symbol path parameter before any market-data or LLM work.
+
+    Accepts Borsa Italiana tickers (optionally with exchange suffix, e.g. `.MI`),
+    UCITS ETF tickers, and BTP ISINs, each optionally with a `/QUOTE` suffix.
+    Raises HTTP 400 (fail closed) for anything else.
+    """
+    candidate = (symbol or "").strip().upper()
+    if not candidate or len(candidate) > 32:
+        raise HTTPException(status_code=400, detail="Invalid symbol")
+    parts = candidate.split("/")
+    if len(parts) > 2:
+        raise HTTPException(status_code=400, detail="Invalid symbol")
+    base = parts[0]
+    if len(parts) == 2 and not _SYMBOL_QUOTE_PATTERN.match(parts[1]):
+        raise HTTPException(status_code=400, detail="Invalid symbol")
+    if is_btp_isin(base):
+        return candidate
+    if not _SYMBOL_TICKER_PATTERN.match(base):
+        raise HTTPException(status_code=400, detail="Invalid symbol")
+    return candidate
+
+
+def _resolve_rate_limit_client_ip(request: Request) -> str:
+    """Resolve the client IP used for rate limiting.
+
+    X-Forwarded-For is honoured ONLY when WEB_TRUST_PROXY_HEADERS is enabled;
+    otherwise the socket peer address is used so clients cannot spoof buckets.
+    """
+    if settings.WEB_TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        first = forwarded.split(",")[0].strip() if forwarded else ""
+        if first:
+            try:
+                return str(ipaddress.ip_address(first))
+            except ValueError:
+                logger.warning("Ignoring malformed X-Forwarded-For value for rate limiting")
+    return request.client.host if request.client else "unknown"
+
+
+def _request_graceful_shutdown() -> None:
+    """Signal the process to run its graceful shutdown path (SIGTERM)."""
+    logger.warning("Restart requested via /restart: sending SIGTERM to self for graceful shutdown")
+    os.kill(os.getpid(), signal.SIGTERM)
 
 # Rate limiting configuration is read fresh from settings in the middleware
 # so that settings.reload() takes effect immediately without restart.
@@ -158,7 +232,7 @@ app = FastAPI(title="Trade Ledger")
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _resolve_rate_limit_client_ip(request)
     now = time.time()
     redis = get_redis_client()
     rate_limit_key = f"rate_limit:{client_ip}"
@@ -214,12 +288,18 @@ async def login(request: Request, response: Response, credentials: dict = Body(.
     token = secrets.token_urlsafe(32)
     redis = get_redis_client()
     await asyncio.to_thread(redis.set, f"session:{token}", "1", ex=86400)  # 1 day expiry
-    response.set_cookie(key="session_token", value=token, httponly=True, samesite="lax", max_age=86400)
+    response.set_cookie(
+        key="session_token", value=token, httponly=True, samesite="lax",
+        secure=settings.WEB_COOKIE_SECURE, max_age=86400,
+    )
 
     # Generate and set CSRF token, tied to the session
     csrf_token = secrets.token_urlsafe(32)
     await asyncio.to_thread(redis.set, f"csrf:{token}", csrf_token, ex=86400)
-    response.set_cookie(key="csrf_token", value=csrf_token, httponly=False, samesite="lax", max_age=86400)
+    response.set_cookie(
+        key="csrf_token", value=csrf_token, httponly=False, samesite="lax",
+        secure=settings.WEB_COOKIE_SECURE, max_age=86400,
+    )
 
     return {"status": "ok", "csrf_token": csrf_token}
 
@@ -619,10 +699,10 @@ async def sell(symbol: str = None):
         raise HTTPException(status_code=400, detail="Cannot sell: market is currently closed")
     invalidate_ws_payload_cache()
     if symbol:
-        asyncio.create_task(engine.sell_position(symbol))
+        _track_background_task(asyncio.create_task(engine.sell_position(symbol)))
         return {"status": f"selling {symbol}"}
     else:
-        asyncio.create_task(engine.sell_all_positions())
+        _track_background_task(asyncio.create_task(engine.sell_all_positions()))
         return {"status": "selling all"}
 
 @http_router.post("/manual-trade", dependencies=[Depends(verify_csrf)])
@@ -718,24 +798,29 @@ async def force_reeval():
 @http_router.post("/force-download", dependencies=[Depends(verify_csrf)])
 async def force_download():
     engine = get_engine()
-    asyncio.create_task(engine.force_download_tracked_symbols())
+    _track_background_task(asyncio.create_task(engine.force_download_tracked_symbols()))
     return {"status": "Force download of tracked symbols OHLCV data triggered"}
 
 @http_router.post("/force-backfill", dependencies=[Depends(verify_csrf)])
 async def force_backfill():
     engine = get_engine()
-    asyncio.create_task(engine.force_download_all_assets())
+    _track_background_task(asyncio.create_task(engine.force_download_all_assets()))
     return {"status": "Force backfill of all discovered symbols triggered"}
 
 @http_router.post("/restart", dependencies=[Depends(verify_csrf)])
 async def restart():
     """
-    Restart the entire application by exiting the process.
-    Docker (or the process manager) will bring it back up.
+    Request a graceful process restart.
+
+    The HTTP response is returned first; shortly after, SIGTERM is sent to this
+    process so main.py runs its normal shutdown path (stops the engine, flushes
+    state, closes the server/pool). Docker's restart policy then brings the
+    container back up. No sys.exit() inside the async handler.
     """
-    engine = get_engine()
-    await engine.stop()
-    sys.exit(0)
+    get_engine()
+    loop = asyncio.get_running_loop()
+    loop.call_later(_RESTART_SHUTDOWN_DELAY_SECONDS, _request_graceful_shutdown)
+    return {"status": "restarting"}
 
 @http_router.get("/config")
 def config():
@@ -1144,13 +1229,15 @@ async def websocket_endpoint(websocket: WebSocket):
 
 @http_router.post("/simulate/backtest/{symbol:path}", dependencies=[Depends(verify_csrf)])
 async def simulate_backtest(symbol: str):
+    validated_symbol = _validate_symbol_path(symbol)
     engine = get_engine()
-    return await engine.simulate_backtest(symbol)
+    return await engine.simulate_backtest(validated_symbol)
 
 @http_router.post("/simulate/decision/{symbol:path}", dependencies=[Depends(verify_csrf)])
 async def simulate_decision(symbol: str):
+    validated_symbol = _validate_symbol_path(symbol)
     engine = get_engine()
-    return await engine.simulate_decision(symbol)
+    return await engine.simulate_decision(validated_symbol)
 
 app.include_router(public_router)
 app.include_router(http_router)

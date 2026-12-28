@@ -3,7 +3,9 @@
 Protected /api/v1/* routes must fail closed (503) when WEB_USERNAME/WEB_PASSWORD
 are unset, unless WEB_AUTH_DISABLED=true is explicitly configured.
 """
-from unittest.mock import MagicMock
+import asyncio
+import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -176,3 +178,164 @@ def test_login_trims_surrounding_whitespace(client, fake_redis, configure_auth):
 
     assert login.status_code == 200
     assert client.get("/api/v1/config").status_code == 200
+
+
+def _set_cookie_headers(response):
+    return [h.lower() for h in response.headers.get_list("set-cookie")]
+
+
+def test_login_cookie_secure_attribute_is_configurable(client, fake_redis, configure_auth, monkeypatch):
+    configure_auth("admin", "secret", False)
+
+    monkeypatch.setattr(settings, "WEB_COOKIE_SECURE", False)
+    plain = client.post("/api/v1/login", json={"username": "admin", "password": "secret"})
+    assert plain.status_code == 200
+    headers = _set_cookie_headers(plain)
+    assert any(h.startswith("session_token=") for h in headers)
+    assert any(h.startswith("csrf_token=") for h in headers)
+    assert all("; secure" not in h for h in headers)
+
+    monkeypatch.setattr(settings, "WEB_COOKIE_SECURE", True)
+    secure = client.post("/api/v1/login", json={"username": "admin", "password": "secret"})
+    assert secure.status_code == 200
+    headers = _set_cookie_headers(secure)
+    session_cookie = next(h for h in headers if h.startswith("session_token="))
+    csrf_cookie = next(h for h in headers if h.startswith("csrf_token="))
+    assert "; secure" in session_cookie
+    assert "; secure" in csrf_cookie
+
+
+def test_rate_limit_ignores_xff_by_default(client, fake_redis, configure_auth, monkeypatch):
+    configure_auth(None, None, True)
+    monkeypatch.setattr(settings, "WEB_TRUST_PROXY_HEADERS", False)
+
+    response = client.get("/api/v1/config", headers={"X-Forwarded-For": "203.0.113.7"})
+
+    assert response.status_code == 200
+    per_client_keys = {k for k in fake_redis.zsets if k != "rate_limit:global"}
+    assert "rate_limit:203.0.113.7" not in per_client_keys
+    assert per_client_keys
+
+
+def test_rate_limit_uses_xff_only_when_trusted_proxy_enabled(client, fake_redis, configure_auth, monkeypatch):
+    configure_auth(None, None, True)
+    monkeypatch.setattr(settings, "WEB_TRUST_PROXY_HEADERS", True)
+
+    response = client.get(
+        "/api/v1/config",
+        headers={"X-Forwarded-For": "203.0.113.7, 10.0.0.1"},
+    )
+
+    assert response.status_code == 200
+    assert "rate_limit:203.0.113.7" in fake_redis.zsets
+
+
+def test_rate_limit_malformed_xff_falls_back_to_peer(client, fake_redis, configure_auth, monkeypatch):
+    configure_auth(None, None, True)
+    monkeypatch.setattr(settings, "WEB_TRUST_PROXY_HEADERS", True)
+
+    response = client.get(
+        "/api/v1/config",
+        headers={"X-Forwarded-For": "not-an-ip"},
+    )
+
+    assert response.status_code == 200
+    per_client_keys = {k for k in fake_redis.zsets if k != "rate_limit:global"}
+    assert "rate_limit:testclient" in per_client_keys
+
+
+@pytest.mark.parametrize(
+    "bad_symbol",
+    [
+        "ENI%20MI",
+        "!!!",
+        "ENI.MI/EXTRA/JUNK",
+        "A" * 40,
+    ],
+)
+def test_simulate_rejects_invalid_symbols_before_engine_call(
+    client, fake_redis, configure_auth, bad_symbol
+):
+    configure_auth(None, None, True)
+    engine = MagicMock()
+    set_engine(engine)
+    try:
+        backtest = client.post(f"/api/v1/simulate/backtest/{bad_symbol}")
+        decision = client.post(f"/api/v1/simulate/decision/{bad_symbol}")
+    finally:
+        set_engine(None)
+
+    assert backtest.status_code == 400
+    assert decision.status_code == 400
+    engine.simulate_backtest.assert_not_called()
+    engine.simulate_decision.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "symbol,expected",
+    [
+        ("eni.mi", "ENI.MI"),
+        ("SWDA.MI", "SWDA.MI"),
+        ("IT0001234567", "IT0001234567"),
+        ("IT0001234567/EUR", "IT0001234567/EUR"),
+        ("BTC/USD", "BTC/USD"),
+    ],
+)
+def test_simulate_accepts_valid_symbols_and_forwards_normalized(
+    client, fake_redis, configure_auth, symbol, expected
+):
+    configure_auth(None, None, True)
+    engine = MagicMock()
+    engine.simulate_backtest = AsyncMock(return_value={"action": "HOLD"})
+    engine.simulate_decision = AsyncMock(return_value={"action": "HOLD"})
+    set_engine(engine)
+    try:
+        backtest = client.post(f"/api/v1/simulate/backtest/{symbol}")
+        decision = client.post(f"/api/v1/simulate/decision/{symbol}")
+    finally:
+        set_engine(None)
+
+    assert backtest.status_code == 200
+    assert decision.status_code == 200
+    engine.simulate_backtest.assert_awaited_once_with(expected)
+    engine.simulate_decision.assert_awaited_once_with(expected)
+
+
+def test_restart_schedules_graceful_shutdown_instead_of_sys_exit(
+    client, fake_redis, configure_auth, monkeypatch
+):
+    configure_auth(None, None, True)
+    calls = []
+    monkeypatch.setattr(web_app, "_RESTART_SHUTDOWN_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(web_app, "_request_graceful_shutdown", lambda: calls.append("sigterm"))
+    set_engine(MagicMock())
+    try:
+        response = client.post("/api/v1/restart")
+    finally:
+        set_engine(None)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "restarting"
+    deadline = time.time() + 2.0
+    while not calls and time.time() < deadline:
+        time.sleep(0.01)
+    assert calls == ["sigterm"]
+
+
+@pytest.mark.asyncio
+async def test_track_background_task_retains_and_logs_failure(caplog):
+    async def _fail():
+        raise RuntimeError("boom")
+
+    task = asyncio.create_task(_fail())
+    web_app._track_background_task(task)
+    try:
+        assert task in web_app._background_tasks
+        with caplog.at_level("ERROR", logger=web_app.logger.name):
+            await asyncio.wait({task})
+            await asyncio.sleep(0)
+    finally:
+        web_app._background_tasks.discard(task)
+
+    assert task not in web_app._background_tasks
+    assert any("Background web task failed" in record.message for record in caplog.records)
