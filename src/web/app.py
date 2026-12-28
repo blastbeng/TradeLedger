@@ -22,10 +22,68 @@ from src.database import get_all_discovered_symbols, get_signals, get_llm_metric
 from src.llm.cache import get_model_failure_stats
 from src.utils.symbol_utils import is_btp_isin
 from src.trading.engine_utils import format_symbol_display
+from src.web.session_store import MemorySessionStore
 from typing import Optional, List
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
+
+_SESSION_TTL_SECONDS = 86400
+# In-process copy of session/CSRF tokens so login keeps working while Redis is
+# unreachable instead of looping back to the login overlay with 401s.
+_memory_sessions = MemorySessionStore(max_entries=1000)
+
+
+async def _store_session_token(key: str, value: str) -> None:
+    """Persist a session/CSRF token to Redis and the in-process fallback."""
+    _memory_sessions.set(key, value, _SESSION_TTL_SECONDS)
+    if not is_redis_available():
+        logger.warning(
+            "Redis unavailable: web %s kept in-process only (lost on process restart)",
+            key.split(":", 1)[0],
+        )
+        return
+    try:
+        redis = get_redis_client()
+        await asyncio.to_thread(redis.set, key, value, ex=_SESSION_TTL_SECONDS)
+    except Exception as e:
+        logger.warning(
+            "Redis session write failed (%s: %s); using in-process session store",
+            type(e).__name__, e,
+        )
+
+
+async def _load_session_token(key: str) -> Optional[str]:
+    """Read a session/CSRF token from Redis, falling back to process memory."""
+    if is_redis_available():
+        try:
+            redis = get_redis_client()
+            value = await asyncio.to_thread(redis.get, key)
+            if value:
+                if isinstance(value, bytes):
+                    value = value.decode("utf-8")
+                return value
+        except Exception as e:
+            logger.warning(
+                "Redis session read failed (%s: %s); checking in-process session store",
+                type(e).__name__, e,
+            )
+    return _memory_sessions.get(key)
+
+
+async def _delete_session_tokens(*keys: str) -> None:
+    """Remove session/CSRF tokens from both the in-process store and Redis."""
+    _memory_sessions.delete(*keys)
+    if not is_redis_available():
+        return
+    try:
+        redis = get_redis_client()
+        await asyncio.to_thread(redis.delete, *keys)
+    except Exception as e:
+        logger.warning(
+            "Redis session delete failed (%s: %s); token removed in-process only",
+            type(e).__name__, e,
+        )
 
 # Retained references to fire-and-forget tasks so they cannot be garbage-collected
 # mid-flight and their exceptions are observed/logged.
@@ -190,8 +248,7 @@ async def verify_auth(request: Request):
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    redis = get_redis_client()
-    session = await asyncio.to_thread(redis.get, f"session:{token}")
+    session = await _load_session_token(f"session:{token}")
     if not session:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
@@ -214,12 +271,10 @@ async def verify_csrf(request: Request):
     if not secrets.compare_digest(cookie_token, header_token):
         raise HTTPException(status_code=403, detail="CSRF token invalid")
 
-    redis = get_redis_client()
-    stored_csrf = await asyncio.to_thread(redis.get, f"csrf:{session_token}")
+    stored_csrf = await _load_session_token(f"csrf:{session_token}")
     if not stored_csrf:
         raise HTTPException(status_code=403, detail="CSRF token invalid")
-    
-    # Decode bytes to string if necessary for safe comparison
+
     if isinstance(stored_csrf, bytes):
         stored_csrf = stored_csrf.decode('utf-8')
 
@@ -286,8 +341,7 @@ async def login(request: Request, response: Response, credentials: dict = Body(.
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     token = secrets.token_urlsafe(32)
-    redis = get_redis_client()
-    await asyncio.to_thread(redis.set, f"session:{token}", "1", ex=86400)  # 1 day expiry
+    await _store_session_token(f"session:{token}", "1")
     response.set_cookie(
         key="session_token", value=token, httponly=True, samesite="lax",
         secure=settings.WEB_COOKIE_SECURE, max_age=86400,
@@ -295,7 +349,7 @@ async def login(request: Request, response: Response, credentials: dict = Body(.
 
     # Generate and set CSRF token, tied to the session
     csrf_token = secrets.token_urlsafe(32)
-    await asyncio.to_thread(redis.set, f"csrf:{token}", csrf_token, ex=86400)
+    await _store_session_token(f"csrf:{token}", csrf_token)
     response.set_cookie(
         key="csrf_token", value=csrf_token, httponly=False, samesite="lax",
         secure=settings.WEB_COOKIE_SECURE, max_age=86400,
@@ -308,8 +362,7 @@ async def logout(request: Request, response: Response):
     """Clear the session cookie and invalidate the token."""
     token = request.cookies.get("session_token")
     if token:
-        redis = get_redis_client()
-        await asyncio.to_thread(redis.delete, f"session:{token}", f"csrf:{token}")
+        await _delete_session_tokens(f"session:{token}", f"csrf:{token}")
     response.delete_cookie("session_token")
     response.delete_cookie("csrf_token")
     return {"status": "ok"}
@@ -1040,8 +1093,7 @@ async def websocket_endpoint(websocket: WebSocket):
         if not token:
             await websocket.close(code=1008)  # Policy Violation
             return
-        redis = get_redis_client()
-        session = await asyncio.to_thread(redis.get, f"session:{token}")
+        session = await _load_session_token(f"session:{token}")
         if not session:
             await websocket.close(code=1008)
             return
@@ -1062,7 +1114,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     if not token:
                         await websocket.close(code=1008)  # Policy Violation
                         break
-                    session = await asyncio.to_thread(redis.get, f"session:{token}")
+                    session = await _load_session_token(f"session:{token}")
                     if not session:
                         await websocket.close(code=1008)
                         break

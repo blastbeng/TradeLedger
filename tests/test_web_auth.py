@@ -339,3 +339,62 @@ async def test_track_background_task_retains_and_logs_failure(caplog):
 
     assert task not in web_app._background_tasks
     assert any("Background web task failed" in record.message for record in caplog.records)
+
+
+class BrokenRedis:
+    """Redis double that raises on session/CSRF operations (outage) but keeps the rate limiter working."""
+
+    def get(self, *args, **kwargs):
+        raise ConnectionError("redis unavailable")
+
+    def set(self, *args, **kwargs):
+        raise ConnectionError("redis unavailable")
+
+    def delete(self, *args, **kwargs):
+        raise ConnectionError("redis unavailable")
+
+    def zremrangebyscore(self, *args, **kwargs):
+        return 0
+
+    def zcard(self, *args, **kwargs):
+        return 0
+
+    def zadd(self, *args, **kwargs):
+        return 1
+
+    def expire(self, *args, **kwargs):
+        return True
+
+
+def test_login_and_session_work_when_redis_marked_unavailable(
+    client, fake_redis, configure_auth, monkeypatch
+):
+    """A Redis outage must not trap the UI in a 401/login loop."""
+    import src.utils.redis_client as redis_client_module
+
+    configure_auth("admin", "secret", False)
+    web_app._memory_sessions.clear()
+    monkeypatch.setattr(redis_client_module, "_redis_available", False)
+
+    login = client.post("/api/v1/login", json={"username": "admin", "password": "secret"})
+    assert login.status_code == 200
+    csrf_token = login.json()["csrf_token"]
+    assert fake_redis.store == {}  # Redis was bypassed while unavailable
+
+    assert client.get("/api/v1/config").status_code == 200
+    assert client.post("/api/v1/logout", headers={"X-CSRF-Token": csrf_token}).status_code == 200
+    assert client.get("/api/v1/config").status_code == 401
+
+
+def test_login_falls_back_to_memory_when_redis_raises(client, configure_auth, monkeypatch):
+    configure_auth("admin", "secret", False)
+    web_app._memory_sessions.clear()
+    monkeypatch.setattr(web_app, "get_redis_client", lambda: BrokenRedis())
+
+    login = client.post("/api/v1/login", json={"username": "admin", "password": "secret"})
+    assert login.status_code == 200
+    csrf_token = login.json()["csrf_token"]
+
+    assert client.get("/api/v1/config").status_code == 200
+    assert client.post("/api/v1/logout", headers={"X-CSRF-Token": csrf_token}).status_code == 200
+    assert client.get("/api/v1/config").status_code == 401
