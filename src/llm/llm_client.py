@@ -320,11 +320,14 @@ def check_llm_health() -> dict:
 
     Returns a dict with keys:
         - "mind": {"status": "connected"|"disconnected", "provider": str, "model": str, "error": str|None}
-        - "actuator": {"status": "connected"|"disconnected", "provider": str, "model": str, "error": str|None}
+        - "actuator": same shape
+        - "weak": same shape
+        - "sentiment": same shape
+        - "aol": same shape ("not configured" when the AOL provider is unset)
     """
     results = {}
 
-    for role in ("mind", "actuator", "weak", "aol"):
+    for role in ("mind", "actuator", "weak", "sentiment", "aol"):
         if role == "aol":
             provider = settings.AOL_LLM_PROVIDER
             models = settings.AOL_LLM_MODEL
@@ -343,6 +346,8 @@ def check_llm_health() -> dict:
                 provider = settings.LLM_MIND_PROVIDER or settings.LLM_PROVIDER
             elif role == "weak":
                 provider = settings.LLM_WEAK_PROVIDER or settings.LLM_PROVIDER
+            elif role == "sentiment":
+                provider = settings.LLM_SENTIMENT_PROVIDER or settings.LLM_PROVIDER
             else:
                 provider = settings.LLM_ACTUATOR_PROVIDER or settings.LLM_PROVIDER
 
@@ -355,6 +360,10 @@ def check_llm_health() -> dict:
                     models = settings.OPENAI_WEAK_MODEL or settings.OPENAI_MODEL
                     base_url = settings.OPENAI_WEAK_BASE_URL or settings.OPENAI_BASE_URL
                     api_key = settings.OPENAI_WEAK_API_KEY or settings.OPENAI_API_KEY
+                elif role == "sentiment":
+                    models = settings.OPENAI_SENTIMENT_MODEL or settings.OPENAI_MODEL
+                    base_url = settings.OPENAI_SENTIMENT_BASE_URL or settings.OPENAI_BASE_URL
+                    api_key = settings.OPENAI_SENTIMENT_API_KEY or settings.OPENAI_API_KEY
                 else:
                     models = settings.OPENAI_ACTUATOR_MODEL or settings.OPENAI_MODEL
                     base_url = settings.OPENAI_ACTUATOR_BASE_URL or settings.OPENAI_BASE_URL
@@ -368,6 +377,10 @@ def check_llm_health() -> dict:
                     models = settings.OLLAMA_WEAK_MODEL or settings.OLLAMA_MODEL
                     base_url = settings.OLLAMA_WEAK_BASE_URL or settings.OLLAMA_BASE_URL
                     api_key = settings.OLLAMA_WEAK_API_KEY or settings.OLLAMA_API_KEY
+                elif role == "sentiment":
+                    models = settings.OLLAMA_SENTIMENT_MODEL or settings.OLLAMA_MODEL
+                    base_url = settings.OLLAMA_SENTIMENT_BASE_URL or settings.OLLAMA_BASE_URL
+                    api_key = settings.OLLAMA_SENTIMENT_API_KEY or settings.OLLAMA_API_KEY
                 else:
                     models = settings.OLLAMA_ACTUATOR_MODEL or settings.OLLAMA_MODEL
                     base_url = settings.OLLAMA_ACTUATOR_BASE_URL or settings.OLLAMA_BASE_URL

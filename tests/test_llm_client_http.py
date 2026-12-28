@@ -81,7 +81,7 @@ _SETTINGS_DEFAULTS = {
     "AOL_LLM_API_KEY": None,
 }
 for _family in ("OPENAI", "OLLAMA"):
-    for _role in ("", "_MIND", "_ACTUATOR", "_WEAK"):
+    for _role in ("", "_MIND", "_ACTUATOR", "_WEAK", "_SENTIMENT"):
         _SETTINGS_DEFAULTS[f"{_family}{_role}_MODEL"] = []
         _SETTINGS_DEFAULTS[f"{_family}{_role}_BASE_URL"] = None
         _SETTINGS_DEFAULTS[f"{_family}{_role}_API_KEY"] = None
@@ -185,10 +185,16 @@ _HEALTH_CASES = [
             "mind": {"status": "connected", "provider": "openai", "model": "mind-model", "error": None},
             "actuator": {"status": "connected", "provider": "openai", "model": "actuator-model", "error": None},
             "weak": {"status": "connected", "provider": "openai", "model": "weak-model", "error": None},
+            "sentiment": {"status": "connected", "provider": "openai", "model": "actuator-model", "error": None},
         },
         None,
-        # mind uses its own base URL; actuator and weak inherit OPENAI_BASE_URL.
-        ["http://mind.test/models", "http://openai.test/models", "http://openai.test/models"],
+        # mind uses its own base URL; actuator, weak and sentiment inherit OPENAI_BASE_URL.
+        [
+            "http://mind.test/models",
+            "http://openai.test/models",
+            "http://openai.test/models",
+            "http://openai.test/models",
+        ],
         id="openai",
     ),
     pytest.param(
@@ -204,9 +210,11 @@ _HEALTH_CASES = [
             "mind": {"status": "connected", "provider": "ollama", "model": "llama3", "error": None},
             "actuator": {"status": "connected", "provider": "ollama", "model": "llama3", "error": None},
             "weak": {"status": "connected", "provider": "ollama", "model": "llama3", "error": None},
+            "sentiment": {"status": "connected", "provider": "ollama", "model": "llama3", "error": None},
         },
         {"status": "connected", "provider": "openai", "model": "aol-model", "error": None},
         [
+            "http://ollama.test/api/tags",
             "http://ollama.test/api/tags",
             "http://ollama.test/api/tags",
             "http://ollama.test/api/tags",
@@ -271,7 +279,7 @@ def test_health_failure_modes(monkeypatch, provider, extra, expected_error, expe
 
     results = llm_client.check_llm_health()
 
-    for role in ("mind", "actuator", "weak"):
+    for role in ("mind", "actuator", "weak", "sentiment"):
         assert results[role]["status"] == "disconnected"
         assert results[role]["provider"] == provider
         assert results[role]["error"]
