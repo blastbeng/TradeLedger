@@ -5,13 +5,13 @@ final selection, pause/resume, and state cleanup.
 Extracted from TradingEngine to reduce class size and improve maintainability.
 """
 import asyncio
-import json
 import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from src.config.settings import settings
+from src.strategies.llm_parser import parse_llm_json
 from src.trading.components.market_data_manager import is_llm_active_now
 from src.trading.components.reeval_config_manager import ReevalConfigManager
 from src.trading.components.reeval_data_fetcher import ReevalDataFetcher
@@ -201,8 +201,8 @@ class SymbolReevaluator:
         # Retry JSON parsing if the first attempt fails
         if response is not None:
             try:
-                json.loads(response)  # validate
-            except json.JSONDecodeError:
+                parse_llm_json(response)  # validate
+            except ValueError:
                 ctx.response, ctx.llm_provider, ctx.llm_model = await self.response_processor.retry_json_parsing(
                     response=response,
                     effective_temp=ctx.effective_temp,
@@ -212,7 +212,7 @@ class SymbolReevaluator:
 
         if response is not None:
             try:
-                ctx.parsed = json.loads(response)
+                ctx.parsed = parse_llm_json(response)
                 if not isinstance(ctx.parsed, dict):
                     logger.warning(
                         "LLM symbol selection response is not a JSON object (got %s). "
@@ -286,7 +286,7 @@ class SymbolReevaluator:
                     old_symbols=ctx.old_symbols,
                 )
 
-            except json.JSONDecodeError:
+            except ValueError:
                 logger.error("Failed to parse symbol selection response.")
 
         ctx.deduped = deduped

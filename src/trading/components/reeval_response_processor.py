@@ -1,12 +1,12 @@
 """Handles parsing and validation of LLM responses for symbol re-evaluation."""
 import asyncio
-import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.config.settings import settings
 from src.llm.cache import get_cached_llm_response
 from src.llm.prompts import build_system_prompt, compact_prompt
+from src.strategies.llm_parser import parse_llm_json
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +31,8 @@ class ReevalResponseProcessor:
         """
         engine = self.engine
         try:
-            parsed = json.loads(response)
-        except json.JSONDecodeError:
+            parsed = parse_llm_json(response)
+        except ValueError:
             logger.error("Failed to parse symbol selection response.")
             return None
 
@@ -160,7 +160,7 @@ class ReevalResponseProcessor:
             response = correction_result["response"]
             llm_provider = correction_result["provider"]
             llm_model = correction_result["model"]
-            json.loads(response)  # validate the retry response
+            parse_llm_json(response)  # validate the retry response
             return response, llm_provider, llm_model
         except Exception as e:
             logger.error(f"LLM symbol selection still invalid after retry: {e}")

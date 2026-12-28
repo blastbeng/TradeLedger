@@ -1,6 +1,5 @@
 """Handles LLM chunk evaluation and final selection for symbol re-evaluation."""
 import asyncio
-import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +12,7 @@ from src.llm.cache import (
     is_market_session_active,
 )
 from src.llm.prompts import build_stock_selection_prompt, build_system_prompt, compact_prompt, build_stock_selection_messages, build_final_selection_messages
+from src.strategies.llm_parser import parse_llm_json
 from src.utils.macro_data import get_macro_economic_context
 
 logger = logging.getLogger(__name__)
@@ -284,10 +284,10 @@ class ReevalLLMRunner:
 
                     if chunk_response:
                         try:
-                            chunk_parsed = json.loads(chunk_response)
+                            chunk_parsed = parse_llm_json(chunk_response)
                             logger.info("Chunk %d/%d: received %d symbol selections", chunk_idx + 1, len(chunks), len(chunk_parsed.get("stocks", [])))
                             return chunk_parsed
-                        except json.JSONDecodeError:
+                        except ValueError:
                             logger.warning(f"Chunk {chunk_idx + 1}/{len(chunks)}: invalid JSON, retrying with correction.")
                             correction = (
                                 "Your previous response was not valid JSON. "
@@ -309,7 +309,7 @@ class ReevalLLMRunner:
                                     ),
                                     timeout=settings.LLM_TIMEOUT
                                 )
-                                chunk_parsed = json.loads(correction_result["response"])
+                                chunk_parsed = parse_llm_json(correction_result["response"])
                                 logger.info("Chunk %d/%d: corrected, received %d selections", chunk_idx + 1, len(chunks), len(chunk_parsed.get("stocks", [])))
                                 return chunk_parsed
                             except Exception as e:

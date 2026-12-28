@@ -40,6 +40,21 @@ def _extract_first_json(text: str) -> dict:
     raise ValueError("No valid JSON object found in LLM response")
 
 
+def parse_llm_json(text: str):
+    """Parse a JSON payload from an LLM response.
+
+    Tries a strict ``json.loads`` first so any payload that was already valid
+    keeps its exact shape (including JSON arrays); only when the response is
+    wrapped in markdown fences or prefixed with prose does it fall back to
+    ``_extract_first_json`` (first JSON object found). Raises ``ValueError``
+    when no JSON can be parsed.
+    """
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return _extract_first_json(text)
+
+
 def _validate_semantic_quality(action: str, params: dict, reasoning: str) -> tuple[str, str]:
     """
     Validates semantic quality of LLM parameters to prevent bad trades.
