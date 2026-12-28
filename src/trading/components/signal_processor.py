@@ -20,7 +20,7 @@ from src.llm.cache import get_cached_llm_response, compute_market_hash
 from src.llm.prompts import build_analysis_prompt, compact_prompt, build_backtest_variants_prompt, build_system_prompt, get_cached_news_summary, StrategyPromptData, BacktestPromptData
 from src.llm.system_prompt import get_past_mistakes_block
 from src.strategies.base import Signal
-from src.strategies.llm_parser import create_strategy_from_llm, LLMStrategy
+from src.strategies.llm_parser import create_strategy_from_llm, LLMStrategy, parse_llm_json
 from src.strategies.validator import validate_signal
 from src.utils.btp_policy import BTPPolicy
 from src.utils.macro_data import get_macro_economic_context
@@ -171,7 +171,7 @@ class SignalProcessor:
         Returns None if parsing fails.
         """
         try:
-            parsed = json.loads(response)
+            parsed = parse_llm_json(response)
             if not isinstance(parsed, dict):
                 return None
             action = parsed.get("action", "").upper()

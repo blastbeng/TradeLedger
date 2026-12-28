@@ -8,6 +8,7 @@ from src.config.settings import settings
 from src.llm.cache import get_cached_llm_response, compute_market_hash
 from src.llm.prompts import compact_prompt, build_system_prompt
 from src.llm.system_prompt import get_past_mistakes_block
+from src.strategies.llm_parser import parse_llm_json
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +210,7 @@ class PauseResumeManager:
                 response = pause_result["response"]
                 llm_provider = pause_result["provider"]
                 llm_model = pause_result["model"]
-                decision = json.loads(response)
+                decision = parse_llm_json(response)
             except (asyncio.TimeoutError, ConnectionError, TimeoutError, OSError, ValueError, TypeError, RuntimeError, json.JSONDecodeError) as e:
                 logger.warning(f"Pause/resume LLM call failed: {type(e).__name__}: {e}")
                 # Track consecutive failures in Redis
