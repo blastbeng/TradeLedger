@@ -127,9 +127,10 @@ async def test_step1b_retries_take_market_closed_branch_by_exception_type():
     assert calls["count"] == 3
     cb.assert_not_called()
     assert signal.action == "HOLD"
-    assert provider is None and model is None
+    # provenance of the first successful Step 1b call is preserved unchanged
+    assert provider == "p" and model == "m"
     assert is_fallback is False
-    assert signal.llm_provider == "fallback"
+    assert signal.reasoning == "Failed to parse LLM Step 1b response after simpler retry"
 
 
 @pytest.mark.asyncio
